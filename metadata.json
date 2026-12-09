@@ -1,0 +1,11 @@
+{
+  "name": "ChronoCam Stealth Security Clock",
+  "description": "Low-power home security camera disguised as a digital OLED clock, featuring encrypted WebRTC remote monitoring, independent on-device recording, and secret PIN controls.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
