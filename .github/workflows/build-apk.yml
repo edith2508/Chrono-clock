@@ -2,7 +2,7 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:
@@ -39,64 +39,8 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions & Foreground Service manifest
-        run: |
-          python3 - << 'EOF'
-          import pathlib, re
-
-          manifest_path = pathlib.Path("android/app/src/main/AndroidManifest.xml")
-          txt = manifest_path.read_text()
-
-          perms = [
-            '<uses-permission android:name="android.permission.CAMERA" />',
-            '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
-            '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-            '<uses-permission android:name="android.permission.FLASHLIGHT" />',
-            '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
-            '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />',
-            '<uses-permission android:name="android.permission.WAKE_LOCK" />',
-            '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
-            '<uses-feature android:name="android.hardware.camera" android:required="false" />',
-            '<uses-feature android:name="android.hardware.camera.flash" android:required="false" />',
-          ]
-          for p in perms:
-            if p not in txt:
-              txt = txt.replace("</manifest>", f"    {p}\n</manifest>")
-
-          # Keep screen/orientation flexible for phone & tablet + background WebView media
-          txt = re.sub(r'android:exported="true"', 'android:exported="true"\n            android:launchMode="singleTask"', txt, count=1)
-          manifest_path.write_text(txt)
-
-          # Enable Android WebView WebRTC PermissionRequest grants in MainActivity
-          for ma in pathlib.Path("android/app/src/main/java").rglob("MainActivity.java"):
-            code = ma.read_text()
-            if "onPermissionRequest" not in code:
-              addition = """
-import android.os.Bundle;
-import android.webkit.PermissionRequest;
-import android.webkit.WebChromeClient;
-"""
-              code = code.replace("import com.getcapacitor.BridgeActivity;", "import com.getcapacitor.BridgeActivity;" + addition)
-              hook = """
-    @Override
-    public void onStart() {
-        super.onStart();
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-            this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    runOnUiThread(() -> request.grant(request.getResources()));
-                }
-            });
-        }
-    }
-"""
-              idx = code.rfind("}")
-              if idx != -1:
-                code = code[:idx] + hook + "\n}" + code[idx+1:]
-              ma.write_text(code)
-          EOF
+      - name: Configure Android permissions & WebView media bridge
+        run: node scripts/patch-android.mjs
 
       - name: Compile Android Debug APK
         working-directory: android
