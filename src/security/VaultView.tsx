@@ -106,14 +106,14 @@ export const VaultView: React.FC<VaultViewProps> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="p-2.5 rounded-xl sc-card text-slate-300 hover:text-white"
+                className="p-2.5 rounded-xl sc-card text-zinc-300 hover:text-white"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
             <div>
-              <h1 className="text-lg font-bold text-slate-100">Evidence Vault</h1>
-              <p className="text-xs text-slate-400">
+              <h1 className="text-lg font-bold text-zinc-100">Evidence Vault</h1>
+              <p className="text-xs text-zinc-400">
                 Recorded clips, mid-recording snapshots, and locked anti-theft evidence.
               </p>
             </div>
@@ -121,7 +121,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
           <button
             type="button"
             onClick={() => void loadLocal()}
-            className="px-3.5 py-2 rounded-xl sc-card text-xs font-semibold text-sky-300 flex items-center gap-1.5"
+            className="px-3.5 py-2 rounded-xl sc-card text-xs font-semibold text-amber-300 flex items-center gap-1.5"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Refresh Vault
           </button>
@@ -134,42 +134,37 @@ export const VaultView: React.FC<VaultViewProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                setScope('remote');
-                remoteCamera.onRefresh();
-              }}
+              onClick={() => setScope('remote')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 scope === 'remote'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <CloudDownload className="w-3.5 h-3.5" /> Camera Vault ({remoteCamera.cameraLabel})
             </button>
             <button
               type="button"
-              onClick={() => {
-                setScope('local');
-                void loadLocal();
-              }}
+              onClick={() => setScope('local')}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 scope === 'local'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               <HardDrive className="w-3.5 h-3.5" /> Monitor Local Vault ({localItems.length})
             </button>
           </div>
-          {scope === 'remote' && (
-            <button
-              type="button"
-              onClick={remoteCamera.onRefresh}
-              className="px-2.5 py-1.5 rounded-lg sc-well text-[11px] font-semibold text-sky-300 flex items-center gap-1"
-            >
-              <RefreshCw className="w-3 h-3" /> Sync Camera Files
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (scope === 'remote') remoteCamera.onRefresh();
+              else void loadLocal();
+            }}
+            className="px-2.5 py-1.5 rounded-lg sc-well text-[11px] font-semibold text-amber-300 flex items-center gap-1"
+          >
+            <RefreshCw className="w-3 h-3" /> {scope === 'remote' ? 'Sync Camera Files' : 'Refresh'}
+          </button>
         </div>
       )}
 
@@ -189,8 +184,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
             onClick={() => setFilterKind(f.id)}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               filterKind === f.id
-                ? 'bg-sky-500/20 border border-sky-400/50 text-sky-300'
-                : 'sc-well text-slate-400 hover:text-slate-200'
+                ? 'bg-amber-500/20 border border-amber-500/50 text-amber-300'
+                : 'sc-well text-zinc-400 hover:text-zinc-200'
             }`}
           >
             {f.label}
@@ -201,10 +196,10 @@ export const VaultView: React.FC<VaultViewProps> = ({
       {/* Vault Grid */}
       {activeItems.length === 0 ? (
         <div className="p-10 rounded-2xl sc-panel text-center space-y-2">
-          <div className="text-sm font-semibold text-slate-300">
+          <div className="text-sm font-semibold text-zinc-300">
             {scope === 'remote' ? 'No recordings on this Camera yet' : 'Your Evidence Vault is empty'}
           </div>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-zinc-500">
             {scope === 'remote'
               ? 'Motion triggers, snapshots, or remote recordings on Camera will appear here for remote management.'
               : 'Snapshots and recordings saved on this device appear here automatically.'}
@@ -221,7 +216,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 key={item.id}
                 className="rounded-xl sc-card overflow-hidden flex flex-col justify-between"
               >
-                <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                <div className="relative aspect-video bg-[#06080b] flex items-center justify-center overflow-hidden">
                   {thumb ? (
                     <img
                       src={thumb}
@@ -229,7 +224,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="text-slate-600 flex flex-col items-center gap-1">
+                    <div className="text-zinc-600 flex flex-col items-center gap-1">
                       {item.kind === 'snapshot' ? (
                         <ImageIcon className="w-6 h-6" />
                       ) : (
@@ -245,33 +240,33 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         isTheft
                           ? 'bg-rose-600/90 text-white'
                           : item.kind === 'snapshot'
-                            ? 'bg-sky-500/85 text-slate-950'
-                            : 'bg-slate-900/85 text-slate-200 border border-slate-700'
+                            ? 'bg-amber-500/90 text-zinc-950'
+                            : 'bg-zinc-900/90 text-zinc-200 border border-zinc-700'
                       }`}
                     >
                       {isTheft ? 'Theft Locked' : item.trigger}
                     </span>
                     {item.locked && (
-                      <span className="p-1 rounded-md bg-amber-500/90 text-slate-950">
+                      <span className="p-1 rounded-md bg-amber-500/90 text-zinc-950">
                         <Lock className="w-3 h-3" />
                       </span>
                     )}
                   </div>
 
                   {item.durationSec !== undefined && (
-                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] sc-mono text-slate-200">
+                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] sc-mono text-zinc-200">
                       {item.durationSec}s
                     </span>
                   )}
 
                   {transfer?.loading && (
                     <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center p-4">
-                      <div className="text-xs font-bold text-sky-300 sc-mono mb-1.5">
+                      <div className="text-xs font-bold text-amber-300 sc-mono mb-1.5">
                         Pulling {transfer.progress}%
                       </div>
-                      <div className="w-full max-w-[140px] h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div className="w-full max-w-[140px] h-1.5 rounded-full bg-zinc-800 overflow-hidden">
                         <div
-                          className="h-full bg-sky-400 transition-all"
+                          className="h-full bg-amber-400 transition-all"
                           style={{width: `${transfer.progress}%`}}
                         />
                       </div>
@@ -282,20 +277,20 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 <div className="p-3 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-xs font-semibold text-slate-100 truncate">
+                      <div className="text-xs font-semibold text-zinc-100 truncate">
                         {item.cameraLabel}
                       </div>
-                      <div className="text-[11px] text-slate-400 sc-mono">
+                      <div className="text-[11px] text-zinc-400 sc-mono">
                         {new Date(item.timestamp).toLocaleString()} · {formatBytes(item.sizeBytes)}
                       </div>
                     </div>
                   </div>
                   {item.note && (
-                    <div className="text-[11px] text-slate-400 line-clamp-1">{item.note}</div>
+                    <div className="text-[11px] text-zinc-400 line-clamp-1">{item.note}</div>
                   )}
 
                   {/* Actions Bar (Remote Camera Control vs Local Control) */}
-                  <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/80">
+                  <div className="flex items-center gap-1.5 pt-1 border-t border-white/10">
                     {scope === 'remote' && remoteCamera ? (
                       <>
                         <button
@@ -307,7 +302,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                               void loadLocal();
                             }
                           }}
-                          className="flex-1 py-1.5 px-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-300 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-1"
                         >
                           <CloudDownload className="w-3.5 h-3.5" /> Pull &amp; Play
                         </button>
@@ -318,7 +313,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           className={`p-1.5 rounded-lg border text-xs ${
                             item.locked
                               ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                              : 'sc-well text-slate-400 hover:text-slate-200'
+                              : 'sc-well text-zinc-400 hover:text-zinc-200'
                           }`}
                         >
                           {item.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -327,7 +322,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           type="button"
                           onClick={() => remoteCamera.onDeleteRemote(item.id)}
                           title="Delete file from Camera storage"
-                          className="p-1.5 rounded-lg sc-well text-slate-400 hover:text-rose-400"
+                          className="p-1.5 rounded-lg sc-well text-zinc-400 hover:text-rose-400"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -337,7 +332,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setPreviewItem(item as VaultMediaItem)}
-                          className="flex-1 py-1.5 px-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-300 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-1"
                         >
                           <Play className="w-3.5 h-3.5" /> Inspect
                         </button>
@@ -345,7 +340,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           type="button"
                           onClick={() => triggerDownload(item as VaultMediaItem)}
                           title="Export to device"
-                          className="p-1.5 rounded-lg sc-well text-slate-300 hover:text-white"
+                          className="p-1.5 rounded-lg sc-well text-zinc-300 hover:text-white"
                         >
                           <Download className="w-3.5 h-3.5" />
                         </button>
@@ -359,7 +354,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                           className={`p-1.5 rounded-lg border ${
                             item.locked
                               ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                              : 'sc-well text-slate-400 hover:text-slate-200'
+                              : 'sc-well text-zinc-400 hover:text-zinc-200'
                           }`}
                         >
                           {item.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -370,7 +365,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
                             await deleteVaultItem(item.id);
                             await loadLocal();
                           }}
-                          className="p-1.5 rounded-lg sc-well text-slate-400 hover:text-rose-400"
+                          className="p-1.5 rounded-lg sc-well text-zinc-400 hover:text-rose-400"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -388,19 +383,19 @@ export const VaultView: React.FC<VaultViewProps> = ({
       {previewItem && previewUrl && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-3xl rounded-2xl sc-card overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
               <div className="flex items-center gap-2">
                 {previewItem.kind === 'theft_evidence' && (
                   <ShieldAlert className="w-4 h-4 text-rose-400" />
                 )}
-                <span className="text-sm font-bold text-slate-100">
+                <span className="text-sm font-bold text-zinc-100">
                   {previewItem.cameraLabel} · {new Date(previewItem.timestamp).toLocaleString()}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewItem(null)}
-                className="p-1.5 rounded-lg sc-well text-slate-400 hover:text-white"
+                className="p-1.5 rounded-lg sc-well text-zinc-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -412,12 +407,12 @@ export const VaultView: React.FC<VaultViewProps> = ({
                 <video src={previewUrl} controls autoPlay className="w-full max-h-[70vh]" />
               )}
             </div>
-            <div className="flex items-center justify-between px-4 py-3 bg-slate-950/60">
-              <span className="text-xs text-slate-400">{previewItem.note}</span>
+            <div className="flex items-center justify-between px-4 py-3 bg-[#06080b]">
+              <span className="text-xs text-zinc-400">{previewItem.note}</span>
               <button
                 type="button"
                 onClick={() => triggerDownload(previewItem)}
-                className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center gap-1.5"
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" /> Save Copy
               </button>

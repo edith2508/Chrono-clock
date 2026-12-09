@@ -59,24 +59,24 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
       {/* Identity & Arming Mode */}
       <div className="p-4 rounded-2xl sc-panel space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+          <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
             Operating Policy · v{policy.policyVersion}
           </span>
-          <span className="text-[11px] text-slate-400 truncate">By {policy.updatedBy}</span>
+          <span className="text-[11px] text-zinc-400 truncate">By {policy.updatedBy}</span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Camera Name</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Camera Name</label>
             <input
               type="text"
               value={policy.cameraName}
               onChange={(e) => onPatch({cameraName: e.target.value})}
-              className="w-full px-3 py-2 rounded-xl sc-well text-xs font-semibold text-slate-100 focus:outline-none focus:border-sky-400"
+              className="w-full px-3 py-2 rounded-xl sc-well text-xs font-semibold text-zinc-100 focus:outline-none focus:border-amber-500"
             />
           </div>
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Arming Mode</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Arming Mode</label>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-xl sc-well">
               {(['armed', 'scheduled', 'disarmed'] as const).map((st) => (
                 <button
@@ -86,11 +86,11 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
                   className={`py-1.5 rounded-lg text-[11px] font-bold capitalize transition-colors ${
                     policy.armStatus === st
                       ? st === 'armed'
-                        ? 'bg-emerald-500 text-slate-950'
+                        ? 'bg-emerald-500 text-zinc-950'
                         : st === 'scheduled'
-                          ? 'bg-amber-500 text-slate-950'
-                          : 'bg-slate-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-amber-500 text-zinc-950'
+                          : 'bg-zinc-600 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   {st}
@@ -103,21 +103,21 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
         {policy.armStatus === 'scheduled' && (
           <div className="grid grid-cols-2 gap-3 pt-1">
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Auto-Arm Time</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">Auto-Arm Time</label>
               <input
                 type="time"
                 value={policy.scheduleArmTime}
                 onChange={(e) => onPatch({scheduleArmTime: e.target.value})}
-                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
               />
             </div>
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Auto-Disarm Time</label>
+              <label className="block text-[11px] text-zinc-400 mb-1">Auto-Disarm Time</label>
               <input
                 type="time"
                 value={policy.scheduleDisarmTime}
                 onChange={(e) => onPatch({scheduleDisarmTime: e.target.value})}
-                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
               />
             </div>
           </div>
@@ -127,14 +127,14 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
       {/* Motion & Recording Strategy */}
       <div className="p-4 rounded-2xl sc-panel space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+          <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
             Recording &amp; Motion Engine
           </span>
           {onOpenZones && (
             <button
               type="button"
               onClick={onOpenZones}
-              className="px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-400/35 text-[11px] font-semibold text-sky-300"
+              className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-300"
             >
               Edit Zones &amp; Masks
             </button>
@@ -147,8 +147,8 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             onClick={() => onPatch({recordingStrategy: 'event'})}
             className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
               policy.recordingStrategy === 'event'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Event-Based (Default)
@@ -158,8 +158,8 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             onClick={() => onPatch({recordingStrategy: 'continuous'})}
             className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
               policy.recordingStrategy === 'continuous'
-                ? 'bg-amber-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-amber-500 text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             Continuous Loop
@@ -168,32 +168,32 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
-            <span className="text-xs text-slate-200 font-medium">Motion Detection Recording</span>
+            <span className="text-xs text-zinc-200 font-medium">Motion Detection Recording</span>
             <input
               type="checkbox"
               checked={policy.eventMotionEnabled}
               onChange={(e) => onPatch({eventMotionEnabled: e.target.checked})}
-              className="w-4 h-4 accent-sky-500"
+              className="w-4 h-4 accent-amber-500"
             />
           </label>
           <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
-            <span className="text-xs text-slate-200 font-medium">Notify Monitor on Motion</span>
+            <span className="text-xs text-zinc-200 font-medium">Notify Monitor on Motion</span>
             <input
               type="checkbox"
               checked={policy.notifyMonitorOnMotion}
               onChange={(e) => onPatch({notifyMonitorOnMotion: e.target.checked})}
-              className="w-4 h-4 accent-sky-500"
+              className="w-4 h-4 accent-amber-500"
             />
           </label>
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Pre-Motion</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Pre-Motion</label>
             <select
               value={policy.preMotionSec}
               onChange={(e) => onPatch({preMotionSec: Number(e.target.value) as PreMotionWindow})}
-              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
             >
               <option value={0}>Off</option>
               <option value={3}>3s</option>
@@ -202,13 +202,13 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Post-Motion Stop</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Post-Motion Stop</label>
             <select
               value={policy.postMotionSec}
               onChange={(e) =>
                 onPatch({postMotionSec: Number(e.target.value) as PostMotionStopWindow})
               }
-              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
             >
               <option value={15}>15s</option>
               <option value={30}>30s</option>
@@ -217,13 +217,13 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Sensitivity</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Sensitivity</label>
             <select
               value={policy.motionSensitivity}
               onChange={(e) =>
                 onPatch({motionSensitivity: e.target.value as SensitivityLevel})
               }
-              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs text-slate-100"
+              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs text-zinc-100"
             >
               <option value="low">Low</option>
               <option value="medium">Medium</option>
@@ -235,16 +235,16 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
 
       {/* Optics, Quality & Orientation */}
       <div className="p-4 rounded-2xl sc-panel space-y-3">
-        <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+        <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
           Optics &amp; Orientation Control
         </span>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Stream Quality</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Stream Quality</label>
             <select
               value={policy.quality}
               onChange={(e) => onPatch({quality: e.target.value as SecurityQuality})}
-              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
             >
               <option value="240p">240p</option>
               <option value="360p">360p</option>
@@ -254,7 +254,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             </select>
           </div>
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Rotation</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Rotation</label>
             <select
               value={policy.orientation}
               onChange={(e) => {
@@ -267,7 +267,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
                 );
                 onPatch({orientation: nextRot, ...remapped});
               }}
-              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+              className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
             >
               <option value={0}>0° Normal</option>
               <option value={90}>90° Right</option>
@@ -290,8 +290,8 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
               }}
               className={`flex-1 py-2 rounded-xl text-xs font-semibold border ${
                 policy.mirrorX
-                  ? 'bg-sky-500/20 border-sky-400 text-sky-300'
-                  : 'sc-well text-slate-400'
+                  ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                  : 'sc-well text-zinc-400'
               }`}
             >
               Mirror X
@@ -310,8 +310,8 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
               }}
               className={`flex-1 py-2 rounded-xl text-xs font-semibold border ${
                 policy.flipY
-                  ? 'bg-sky-500/20 border-sky-400 text-sky-300'
-                  : 'sc-well text-slate-400'
+                  ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                  : 'sc-well text-zinc-400'
               }`}
             >
               Flip Y
@@ -322,12 +322,12 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
 
       {/* Auto-Disguise Policy */}
       <div className="p-4 rounded-2xl sc-panel space-y-3">
-        <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
+        <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
           Camera Auto-Disguise Lock Policy
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <label className="block text-[11px] text-slate-400 mb-1">Auto-Lock Back to Clock</label>
+            <label className="block text-[11px] text-zinc-400 mb-1">Auto-Lock Back to Clock</label>
             <select
               value={policy.autoDisguiseDelaySec}
               onChange={(e) =>
@@ -335,7 +335,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
                   autoDisguiseDelaySec: Number(e.target.value) as AutoDisguiseDelaySec,
                 })
               }
-              className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-slate-100"
+              className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
             >
               <option value={0}>Off (Stay Unlocked)</option>
               <option value={15}>After 15 seconds</option>
@@ -345,12 +345,12 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             </select>
           </div>
           <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer self-end">
-            <span className="text-xs text-slate-200">OLED Blackout on Auto-Lock</span>
+            <span className="text-xs text-zinc-200">OLED Blackout on Auto-Lock</span>
             <input
               type="checkbox"
               checked={policy.autoBlackoutAfterDisguise}
               onChange={(e) => onPatch({autoBlackoutAfterDisguise: e.target.checked})}
-              className="w-4 h-4 accent-sky-500"
+              className="w-4 h-4 accent-amber-500"
             />
           </label>
         </div>
@@ -363,7 +363,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             Hardware Anti-Theft Guard
           </span>
           <label className="flex items-center gap-2 cursor-pointer">
-            <span className="text-xs font-semibold text-slate-200">Enable Guard</span>
+            <span className="text-xs font-semibold text-zinc-200">Enable Guard</span>
             <input
               type="checkbox"
               checked={policy.antiTheft.enabled}
@@ -390,7 +390,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
                 key={rule.key}
                 className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer"
               >
-                <span className="text-xs text-slate-200">{rule.label}</span>
+                <span className="text-xs text-zinc-200">{rule.label}</span>
                 <input
                   type="checkbox"
                   checked={policy.antiTheft[rule.key]}

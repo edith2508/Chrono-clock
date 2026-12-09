@@ -5,8 +5,6 @@ import {
   ArrowLeft,
   BatteryCharging,
   Camera,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Cpu,
   Flashlight,
@@ -20,7 +18,6 @@ import {
   Plus,
   Radio,
   RefreshCw,
-  Scan,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -167,27 +164,27 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
   return (
     <div className="sec-cmd min-h-dvh lg:h-dvh flex flex-col lg:overflow-hidden">
       {/* Top Fleet Command Header */}
-      <header className="sticky top-0 z-30 shrink-0 bg-[#05080d]/95 backdrop-blur-md border-b border-slate-800/85 px-3 sm:px-5 py-2.5">
+      <header className="sticky top-0 z-30 shrink-0 bg-[#050608]/95 backdrop-blur-md border-b border-white/10 px-3 sm:px-5 py-2.5">
         <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onBackToHub}
-              className="p-2 rounded-xl sc-card text-slate-300 hover:text-white"
+              className="p-2 rounded-xl sc-card text-zinc-300 hover:text-white"
               title="Back to Security Hub"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold text-slate-100 tracking-tight">
+                <h1 className="text-sm sm:text-base font-bold text-zinc-100 tracking-tight">
                   Monitor Command
                 </h1>
                 <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-bold sc-mono">
                   {slots.filter((s) => s.status === 'connected').length}/{slots.length} ONLINE
                 </span>
               </div>
-              <div className="text-[11px] text-slate-400 sc-mono hidden sm:block">
+              <div className="text-[11px] text-zinc-400 sc-mono hidden sm:block">
                 {deviceInfo.deviceName} · E2EE Live Control
               </div>
             </div>
@@ -195,66 +192,71 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
 
           {/* Fleet Actions + Layout Switch */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void onFleetArm('armed')}
-              disabled={slots.length === 0}
-              className="px-2.5 py-1.5 rounded-xl sc-card hover:border-emerald-400/50 text-[11px] font-semibold text-emerald-300 hidden sm:flex items-center gap-1"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" /> Arm All
-            </button>
-            <button
-              type="button"
-              onClick={() => void onFleetArm('disarmed')}
-              disabled={slots.length === 0}
-              className="px-2.5 py-1.5 rounded-xl sc-card hover:border-slate-500 text-[11px] font-semibold text-slate-300 hidden sm:flex items-center gap-1"
-            >
-              <ShieldOff className="w-3.5 h-3.5" /> Disarm All
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSilenceAllSirens()}
-              disabled={slots.length === 0}
-              className="px-2.5 py-1.5 rounded-xl sc-card hover:border-rose-400/50 text-[11px] font-semibold text-rose-300 hidden md:flex items-center gap-1"
-            >
-              Silence Sirens
-            </button>
+            {slots.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void onFleetArm('armed')}
+                  className="px-2.5 py-1.5 rounded-xl sc-card hover:border-emerald-400/50 text-[11px] font-semibold text-emerald-300 hidden sm:flex items-center gap-1"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" /> Arm All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onFleetArm('disarmed')}
+                  className="px-2.5 py-1.5 rounded-xl sc-card hover:border-white/25 text-[11px] font-semibold text-zinc-300 hidden sm:flex items-center gap-1"
+                >
+                  <ShieldOff className="w-3.5 h-3.5" /> Disarm All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onSilenceAllSirens()}
+                  className="px-2.5 py-1.5 rounded-xl sc-card hover:border-rose-400/50 text-[11px] font-semibold text-rose-300 hidden md:flex items-center gap-1"
+                >
+                  Silence Sirens
+                </button>
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setViewLayout((v) => (v === 'hero' ? 'grid' : 'hero'))}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border ${
-                viewLayout === 'grid'
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'sc-card text-slate-200'
-              }`}
-            >
-              {viewLayout === 'grid' ? (
-                <>
-                  <Maximize2 className="w-3.5 h-3.5" /> Single Focus
-                </>
-              ) : (
-                <>
-                  <Grid2x2 className="w-3.5 h-3.5" /> Multi-Grid ({slots.length})
-                </>
-              )}
-            </button>
+            {slots.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setViewLayout((v) => (v === 'hero' ? 'grid' : 'hero'))}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border ${
+                  viewLayout === 'grid'
+                    ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                    : 'sc-card text-zinc-200'
+                }`}
+              >
+                {viewLayout === 'grid' ? (
+                  <>
+                    <Maximize2 className="w-3.5 h-3.5" /> Single Focus
+                  </>
+                ) : (
+                  <>
+                    <Grid2x2 className="w-3.5 h-3.5" /> Multi-Grid ({slots.length})
+                  </>
+                )}
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setPairingOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center gap-1"
-            >
-              <Plus className="w-3.5 h-3.5" /> Pair Camera
-            </button>
+            {slots.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setPairingOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Pair Camera
+              </button>
+            )}
 
             <button
               type="button"
               onClick={onLockToClock}
-              className="px-2.5 py-1.5 rounded-xl sc-well hover:text-white text-xs font-semibold text-slate-300 flex items-center gap-1"
+              className="px-2.5 py-1.5 rounded-xl sc-well hover:text-white text-xs font-semibold text-zinc-300 flex items-center gap-1"
               title="Lock to Bedside Clock"
             >
-              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
             </button>
           </div>
         </div>
@@ -269,9 +271,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
               className={`px-3.5 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
                 al.kind === 'theft'
                   ? 'bg-rose-600/20 border-rose-500/60 text-rose-200'
-                  : al.kind === 'contention'
-                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                    : 'bg-sky-500/15 border-sky-400/45 text-sky-200'
+                  : 'bg-amber-500/20 border-amber-500/50 text-amber-200'
               }`}
             >
               <div className="flex items-center gap-2 font-semibold truncate">
@@ -297,17 +297,17 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
       {slots.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="max-w-md w-full rounded-2xl sc-card p-8 text-center space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-2xl sc-well flex items-center justify-center text-sky-400">
+            <div className="w-16 h-16 mx-auto rounded-2xl sc-well flex items-center justify-center text-amber-400">
               <Camera className="w-8 h-8" />
             </div>
-            <h2 className="text-lg font-bold text-slate-100">No Security Cameras Paired</h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <h2 className="text-lg font-bold text-zinc-100">No Security Cameras Paired</h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">
               Pair any Camera device using its 6-digit Offline PIN, QR Code, or Fast Relay credentials. Trusted cameras stay connected permanently for instant viewing anytime.
             </p>
             <button
               type="button"
               onClick={() => setPairingOpen(true)}
-              className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2"
             >
               <Plus className="w-4 h-4" /> Pair First Camera
             </button>
@@ -316,7 +316,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
       ) : (
         <div className="flex-1 max-w-[1600px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 p-3 sm:p-4 lg:overflow-hidden">
           {/* LEFT / TOP STAGE — ALWAYS VISIBLE ON SCREEN */}
-          <section className="lg:col-span-7 flex flex-col gap-3 sticky top-[54px] lg:static z-20 bg-[#05080d]/95 lg:bg-transparent pb-2 lg:pb-0">
+          <section className="lg:col-span-7 flex flex-col gap-3 sticky top-[54px] lg:static z-20 bg-[#050608]/95 lg:bg-transparent pb-2 lg:pb-0">
             {/* MULTI-CAMERA AUTO-GRID MODE */}
             {viewLayout === 'grid' ? (
               <div className={`grid ${gridColsClass} gap-2.5`}>
@@ -329,10 +329,10 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         onSelectFocus(slot.roomId);
                         setViewLayout('hero');
                       }}
-                      className={`relative aspect-video rounded-2xl overflow-hidden cursor-pointer border-2 transition-all bg-[#030508] ${
+                      className={`relative aspect-video rounded-2xl overflow-hidden cursor-pointer border-2 transition-all bg-[#040507] ${
                         active
-                          ? 'border-sky-400 shadow-[0_0_18px_rgba(56,189,248,0.2)]'
-                          : 'border-slate-800 hover:border-slate-600'
+                          ? 'border-amber-400 shadow-[0_0_18px_rgba(245,158,11,0.2)]'
+                          : 'border-zinc-800 hover:border-zinc-600'
                       }`}
                     >
                       {slot.remoteStream && slot.status === 'connected' ? (
@@ -342,15 +342,15 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center text-xs text-slate-500 p-3 text-center">
+                        <div className="w-full h-full flex flex-col items-center justify-center text-xs text-zinc-500 p-3 text-center">
                           <Wifi className="w-5 h-5 mb-1 opacity-60" />
-                          <div className="font-semibold text-slate-300">{slot.label}</div>
+                          <div className="font-semibold text-zinc-300">{slot.label}</div>
                           <div className="text-[10px]">{slot.errorMessage || slot.status}</div>
                         </div>
                       )}
 
                       <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
-                        <span className="px-2 py-0.5 rounded-md bg-black/80 text-[11px] font-bold text-slate-100 truncate">
+                        <span className="px-2 py-0.5 rounded-md bg-black/80 text-[11px] font-bold text-zinc-100 truncate">
                           {slot.label}
                         </span>
                         <div className="flex items-center gap-1">
@@ -372,7 +372,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                 })}
               </div>
             ) : (
-              /* FOCUSED HERO LIVE VIEWFINDER WITH SWIPE & PILLS */
+              /* FOCUSED HERO LIVE VIEWFINDER WITH SWIPE & CAMERA STRIP */
               focusedSlot && (
                 <div className="rounded-2xl sc-card overflow-hidden">
                   {/* Swipeable Video Container */}
@@ -389,7 +389,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         else onFocusPrev();
                       }
                     }}
-                    className="relative aspect-video bg-[#030508] flex items-center justify-center"
+                    className="relative aspect-video bg-[#040507] flex items-center justify-center"
                   >
                     {focusedSlot.remoteStream && isConnected ? (
                       <LiveVideoElement
@@ -400,21 +400,21 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                     ) : (
                       <div className="text-center p-6 space-y-2.5">
                         <RefreshCw
-                          className={`w-7 h-7 mx-auto text-sky-400 ${
+                          className={`w-7 h-7 mx-auto text-amber-400 ${
                             focusedSlot.status === 'connecting' ||
                             focusedSlot.status === 'reconnecting'
                               ? 'animate-spin'
                               : ''
                           }`}
                         />
-                        <div className="text-sm font-bold text-slate-200">{focusedSlot.label}</div>
-                        <div className="text-xs text-slate-400 max-w-sm">
+                        <div className="text-sm font-bold text-zinc-200">{focusedSlot.label}</div>
+                        <div className="text-xs text-zinc-400 max-w-sm">
                           {focusedSlot.errorMessage || 'Waiting for trusted Camera unit...'}
                         </div>
                         <button
                           type="button"
                           onClick={() => onReconnect(focusedSlot.roomId)}
-                          className="px-3.5 py-1.5 rounded-lg sc-panel text-xs font-semibold text-sky-300"
+                          className="px-3.5 py-1.5 rounded-lg sc-panel text-xs font-semibold text-amber-300"
                         >
                           Retry Signal Now
                         </button>
@@ -428,14 +428,14 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 backdrop-blur-md ${
                             isConnected
                               ? health?.hardwareStatus === 'paused_contention'
-                                ? 'bg-amber-500/85 text-slate-950'
+                                ? 'bg-amber-500/85 text-zinc-950'
                                 : 'bg-black/75 border border-emerald-400/40 text-emerald-300'
-                              : 'bg-black/80 border border-slate-700 text-slate-300'
+                              : 'bg-black/80 border border-zinc-700 text-zinc-300'
                           }`}
                         >
                           <span
                             className={`w-2 h-2 rounded-full ${
-                              isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                              isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
                             }`}
                           />
                           {focusedSlot.label}
@@ -445,7 +445,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         </span>
 
                         {health?.motionDetected && (
-                          <span className="px-2 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-extrabold uppercase">
+                          <span className="px-2 py-1 rounded-lg bg-amber-500 text-zinc-950 text-[10px] font-extrabold uppercase">
                             Motion Active
                           </span>
                         )}
@@ -458,37 +458,17 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           </span>
                         )}
                         {focusedSlot.isMonitorRecording && (
-                          <span className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-bold sc-mono">
+                          <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 text-[11px] font-bold sc-mono">
                             MON REC {focusedSlot.monitorRecDurationSec}s
                           </span>
                         )}
                       </div>
                     </div>
-
-                    {/* Multi-Cam Quick Next/Prev Arrows */}
-                    {slots.length > 1 && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={onFocusPrev}
-                          className="absolute left-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/15"
-                        >
-                          <ChevronLeft className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={onFocusNext}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/15"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
                   </div>
 
                   {/* Camera Switcher Strip when >= 2 paired cameras */}
                   {slots.length > 1 && (
-                    <div className="flex items-center gap-1.5 px-3 py-2 bg-[#070b12] border-t border-slate-800/80 overflow-x-auto">
+                    <div className="flex items-center gap-1.5 px-3 py-2 bg-[#06080b] border-t border-white/10 overflow-x-auto">
                       {slots.map((s) => (
                         <button
                           key={s.roomId}
@@ -496,13 +476,13 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           onClick={() => onSelectFocus(s.roomId)}
                           className={`px-3 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap flex items-center gap-1.5 ${
                             s.roomId === focusedSlot.roomId
-                              ? 'bg-sky-500 text-slate-950'
-                              : 'sc-well text-slate-300 hover:text-white'
+                              ? 'bg-amber-500 text-zinc-950'
+                              : 'sc-well text-zinc-300 hover:text-white'
                           }`}
                         >
                           <span
                             className={`w-1.5 h-1.5 rounded-full ${
-                              s.status === 'connected' ? 'bg-emerald-400' : 'bg-slate-500'
+                              s.status === 'connected' ? 'bg-emerald-400' : 'bg-zinc-500'
                             }`}
                           />
                           {s.label}
@@ -512,7 +492,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                   )}
 
                   {/* QUICK TRADITIONAL BUTTONS DIRECTLY BELOW LIVE FEED */}
-                  <div className="p-3 bg-[#090e17] border-t border-slate-800/80 space-y-2.5">
+                  <div className="p-3 bg-[#0a0c10] border-t border-white/10 space-y-2.5">
                     <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                       {/* 1. Record in Camera Device */}
                       <button
@@ -524,7 +504,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                             ? 'sc-btn-shadow-off'
                             : health?.isRecording
                               ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/25'
-                              : 'sc-panel hover:border-sky-400/50 text-slate-100'
+                              : 'sc-panel hover:border-amber-500/45 text-zinc-100'
                         }`}
                       >
                         <Radio className="w-3.5 h-3.5" />
@@ -540,8 +520,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           !isConnected || !focusedSlot.remoteStream
                             ? 'sc-btn-shadow-off'
                             : focusedSlot.isMonitorRecording
-                              ? 'bg-sky-500 text-slate-950 font-extrabold'
-                              : 'sc-panel hover:border-sky-400/50 text-slate-100'
+                              ? 'bg-amber-500 text-zinc-950 font-extrabold'
+                              : 'sc-panel hover:border-amber-500/45 text-zinc-100'
                         }`}
                       >
                         <Video className="w-3.5 h-3.5" />
@@ -558,10 +538,10 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         className={`h-11 rounded-xl px-2 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 ${
                           !isConnected
                             ? 'sc-btn-shadow-off'
-                            : 'sc-panel hover:border-sky-400/50 text-slate-100'
+                            : 'sc-panel hover:border-amber-500/45 text-zinc-100'
                         }`}
                       >
-                        <Camera className="w-3.5 h-3.5 text-sky-400" />
+                        <Camera className="w-3.5 h-3.5 text-amber-400" />
                         <span>Snapshot</span>
                       </button>
 
@@ -578,10 +558,10 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         className={`h-11 rounded-xl px-2 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 ${
                           !isConnected
                             ? 'sc-btn-shadow-off'
-                            : 'sc-panel hover:border-sky-400/50 text-slate-100'
+                            : 'sc-panel hover:border-amber-500/45 text-zinc-100'
                         }`}
                       >
-                        <SwitchCamera className="w-3.5 h-3.5 text-sky-400" />
+                        <SwitchCamera className="w-3.5 h-3.5 text-amber-400" />
                         <span>{policy?.lens === 'user' ? 'Front Cam' : 'Rear Cam'}</span>
                       </button>
 
@@ -594,8 +574,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           !isConnected || !health?.hasTorch
                             ? 'sc-btn-shadow-off'
                             : health?.torchOn
-                              ? 'bg-amber-500 text-slate-950'
-                              : 'sc-panel hover:border-amber-400/45 text-slate-100'
+                              ? 'bg-amber-500 text-zinc-950'
+                              : 'sc-panel hover:border-amber-400/45 text-zinc-100'
                         }`}
                       >
                         <Flashlight className="w-3.5 h-3.5" />
@@ -624,7 +604,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                       </button>
                     </div>
 
-                    {/* Row 2: Camera Mic + Low-Light + Hold-to-Talk + Slide-to-Confirm Siren */}
+                    {/* Row 2: Camera Mic + Low-Light + Hold-to-Talk */}
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                       <button
                         type="button"
@@ -664,7 +644,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           !isConnected
                             ? 'sc-btn-shadow-off'
                             : policy?.nightBoost === 'auto'
-                              ? 'bg-sky-500/20 border border-sky-400/50 text-sky-300'
+                              ? 'bg-amber-500/20 border border-amber-500/50 text-amber-300'
                               : 'sc-btn-shadow-off'
                         }`}
                       >
@@ -689,8 +669,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                           !isConnected || talkHeldByOther
                             ? 'sc-btn-shadow-off'
                             : focusedSlot.isTalking
-                              ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
-                              : 'bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/45 text-sky-300'
+                              ? 'bg-amber-500 text-zinc-950 shadow-lg shadow-amber-500/30'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-300'
                         }`}
                       >
                         <Mic className="w-4 h-4" />
@@ -723,14 +703,14 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
           {/* RIGHT / LOWER DOCKED INSPECTOR — DEVICE HEALTH, POLICY & SCHEDULE, REMOTE CAMERA VAULT */}
           <aside className="lg:col-span-5 flex flex-col min-h-0 lg:overflow-hidden rounded-2xl sc-panel">
             {/* Inspector Tabs */}
-            <div className="shrink-0 grid grid-cols-3 gap-1 p-1.5 border-b border-slate-800/80 bg-[#070b12]">
+            <div className="shrink-0 grid grid-cols-3 gap-1 p-1.5 border-b border-white/10 bg-[#06080b]">
               <button
                 type="button"
                 onClick={() => setInspectorTab('health')}
                 className={`py-2 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
                   inspectorTab === 'health'
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" /> Health
@@ -740,8 +720,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                 onClick={() => setInspectorTab('policy')}
                 className={`py-2 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
                   inspectorTab === 'policy'
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <Shield className="w-3.5 h-3.5" /> Policy
@@ -756,8 +736,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                 }}
                 className={`py-2 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
                   inspectorTab === 'vault'
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-amber-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <FolderLock className="w-3.5 h-3.5" /> Vault
@@ -770,17 +750,17 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                      <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
                         Camera Device Health Inspector
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-zinc-400">
                         Live hardware telemetry from {focusedSlot.label}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => onRemoveCamera(focusedSlot.roomId)}
-                      className="p-2 rounded-xl sc-well text-slate-400 hover:text-rose-400"
+                      className="p-2 rounded-xl sc-well text-zinc-400 hover:text-rose-400"
                       title="Unpair Camera"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -788,7 +768,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                   </div>
 
                   {health?.hardwareStatus === 'paused_contention' && (
-                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/45 flex items-start gap-2.5 text-xs text-amber-200">
+                    <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/45 flex items-start gap-2.5 text-xs text-amber-200">
                       <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                       <div>
                         <div className="font-bold">OS Hardware Interruption</div>
@@ -800,10 +780,10 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                   {/* Health Telemetry Grid */}
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="p-3 rounded-xl sc-card">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
                         <BatteryCharging className="w-3.5 h-3.5 text-emerald-400" /> Battery
                       </div>
-                      <div className="text-base font-bold sc-mono text-slate-100 mt-1">
+                      <div className="text-base font-bold sc-mono text-zinc-100 mt-1">
                         {health?.batteryPct !== null && health?.batteryPct !== undefined
                           ? `${health.batteryPct}%`
                           : 'AC / N/A'}{' '}
@@ -814,13 +794,13 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                     </div>
 
                     <div className="p-3 rounded-xl sc-card">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                        <HardDrive className="w-3.5 h-3.5 text-sky-400" /> Camera Storage
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
+                        <HardDrive className="w-3.5 h-3.5 text-amber-400" /> Camera Storage
                       </div>
-                      <div className="text-base font-bold sc-mono text-slate-100 mt-1">
+                      <div className="text-base font-bold sc-mono text-zinc-100 mt-1">
                         {health ? `${health.storageUsedMB} / ${health.storageQuotaMB} MB` : '—'}
                       </div>
-                      <div className="text-[10px] text-slate-400 sc-mono mt-0.5">
+                      <div className="text-[10px] text-zinc-400 sc-mono mt-0.5">
                         {health
                           ? `${health.vaultItemCount} clips · ${health.lockedItemCount} locked`
                           : 'Waiting telemetry'}
@@ -828,10 +808,10 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                     </div>
 
                     <div className="p-3 rounded-xl sc-card">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                        <Wifi className="w-3.5 h-3.5 text-sky-400" /> Signal &amp; Bitrate
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
+                        <Wifi className="w-3.5 h-3.5 text-amber-400" /> Signal &amp; Bitrate
                       </div>
-                      <div className="text-base font-bold sc-mono text-slate-100 mt-1">
+                      <div className="text-base font-bold sc-mono text-zinc-100 mt-1">
                         {focusedSlot.measuredRttMs !== null
                           ? `${focusedSlot.measuredRttMs}ms`
                           : health?.rttMs
@@ -839,20 +819,20 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                             : '—'}{' '}
                         RTT
                       </div>
-                      <div className="text-[10px] text-slate-400 sc-mono mt-0.5">
+                      <div className="text-[10px] text-zinc-400 sc-mono mt-0.5">
                         {focusedSlot.measuredBitrateKbps ?? health?.bitrateKbps ?? 0} kbps ·{' '}
                         {focusedSlot.transport.toUpperCase()}
                       </div>
                     </div>
 
                     <div className="p-3 rounded-xl sc-card">
-                      <div className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                      <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
                         <Cpu className="w-3.5 h-3.5 text-amber-400" /> Runtime &amp; Service
                       </div>
-                      <div className="text-base font-bold sc-mono text-slate-100 mt-1">
+                      <div className="text-base font-bold sc-mono text-zinc-100 mt-1">
                         {health?.runtime === 'apk' ? 'Android APK' : 'Web App'}
                       </div>
-                      <div className="text-[10px] text-slate-400 sc-mono mt-0.5">
+                      <div className="text-[10px] text-zinc-400 sc-mono mt-0.5">
                         {health
                           ? `Uptime ${Math.floor(health.uptimeSec / 60)}m ${health.uptimeSec % 60}s`
                           : 'Offline'}
@@ -871,27 +851,27 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                         {health.connectedMonitorNames.map((n, idx) => (
                           <span
                             key={`${n}_${idx}`}
-                            className="px-2.5 py-1 rounded-lg sc-well text-[11px] font-semibold text-slate-200"
+                            className="px-2.5 py-1 rounded-lg sc-well text-[11px] font-semibold text-zinc-200"
                           >
                             {n}
                           </span>
                         ))}
                       </div>
                     ) : (
-                      <div className="text-xs text-slate-500">No telemetry list received yet.</div>
+                      <div className="text-xs text-zinc-500">No telemetry list received yet.</div>
                     )}
                   </div>
 
                   {/* Quick Snap Preview if taken */}
                   {focusedSlot.lastSnapshotDataUrl && (
                     <div className="p-3 rounded-xl sc-card space-y-2">
-                      <div className="text-[11px] font-semibold text-slate-400">
+                      <div className="text-[11px] font-semibold text-zinc-400">
                         Latest Snapshot Saved to Vault
                       </div>
                       <img
                         src={focusedSlot.lastSnapshotDataUrl}
                         alt="Latest Snapshot"
-                        className="w-full rounded-lg border border-slate-800 max-h-40 object-cover"
+                        className="w-full rounded-lg border border-white/10 max-h-40 object-cover"
                       />
                     </div>
                   )}
@@ -899,17 +879,8 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
               ) : inspectorTab === 'policy' ? (
                 policy ? (
                   <div className="space-y-3">
-                    <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-400/30 text-[11px] text-sky-200 flex items-center justify-between gap-2">
-                      <span>
-                        Changes saved here update the Camera&apos;s permanent standalone policy automatically.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setZonesOpen(true)}
-                        className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-bold shrink-0 flex items-center gap-1"
-                      >
-                        <Scan className="w-3 h-3" /> Zones
-                      </button>
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                      Changes saved here update the Camera&apos;s permanent standalone policy automatically.
                     </div>
                     <PolicyForm
                       policy={policy}
@@ -919,7 +890,7 @@ export const MonitorConsoleView: React.FC<MonitorConsoleViewProps> = ({
                     />
                   </div>
                 ) : (
-                  <div className="p-6 text-center text-xs text-slate-400">
+                  <div className="p-6 text-center text-xs text-zinc-400">
                     Connect to Camera to edit its standalone operating policy remotely.
                   </div>
                 )

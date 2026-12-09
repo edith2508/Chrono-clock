@@ -166,30 +166,28 @@
   background: #3f3f46;
 }
 
-/* Rich Advanced Security Command Surface System (ClockDisguise remains untouched pure OLED) */
+/* Security Control Surface System (Obsidian Carbon + Warm Amber, ClockDisguise untouched) */
 .sec-cmd {
-  font-family: 'Manrope', 'Plus Jakarta Sans', sans-serif;
-  --sc-font-mono: 'IBM Plex Mono', 'JetBrains Mono', monospace;
-  --sc-bg: #05080d;
-  --sc-surface: #0b111b;
-  --sc-surface-2: #101826;
-  --sc-surface-3: #162133;
-  --sc-border: rgba(148, 163, 184, 0.14);
-  --sc-border-strong: rgba(148, 163, 184, 0.25);
-  --sc-highlight: rgba(255, 255, 255, 0.045);
-  --sc-ink: #f1f5f9;
-  --sc-muted: #94a3b8;
-  --sc-subtle: #64748b;
+  font-family: 'Plus Jakarta Sans', 'Manrope', sans-serif;
+  --sc-font-mono: 'JetBrains Mono', 'IBM Plex Mono', monospace;
+  --sc-bg: #050608;
+  --sc-surface: #0a0c10;
+  --sc-surface-2: #0f1218;
+  --sc-surface-3: #14171f;
+  --sc-border: rgba(255, 255, 255, 0.08);
+  --sc-border-strong: rgba(255, 255, 255, 0.12);
+  --sc-highlight: rgba(255, 255, 255, 0.035);
+  --sc-ink: #f4f4f5;
+  --sc-muted: #a1a1aa;
+  --sc-subtle: #71717a;
   --sc-shadow-off-bg: #04060a;
-  --sc-shadow-off-border: rgba(148, 163, 184, 0.08);
-  --sc-shadow-off-ink: #3b4657;
-  --sc-sky: #38bdf8;
+  --sc-shadow-off-border: rgba(255, 255, 255, 0.07);
+  --sc-shadow-off-ink: #52525b;
+  --sc-accent: #f59e0b;
   --sc-emerald: #10b981;
   --sc-amber: #f59e0b;
   --sc-crimson: #ef4444;
-  background: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.07), transparent 42%),
-    radial-gradient(circle at 88% 0%, rgba(16, 185, 129, 0.05), transparent 36%),
-    var(--sc-bg);
+  background-color: var(--sc-bg);
   color: var(--sc-ink);
 }
 
@@ -199,20 +197,20 @@
 }
 
 .sc-panel {
-  background: linear-gradient(180deg, rgba(22, 33, 51, 0.65) 0%, rgba(11, 17, 27, 0.96) 100%);
+  background-color: #0a0c10;
   border: 1px solid var(--sc-border);
-  box-shadow: inset 0 1px 0 var(--sc-highlight), 0 12px 28px -12px rgba(0, 0, 0, 0.72);
+  box-shadow: inset 0 1px 0 var(--sc-highlight), 0 10px 24px -12px rgba(0, 0, 0, 0.72);
 }
 
 .sc-card {
-  background: linear-gradient(180deg, rgba(22, 33, 51, 0.85) 0%, rgba(15, 23, 36, 0.98) 100%);
+  background-color: #0d1016;
   border: 1px solid var(--sc-border-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 20px -10px rgba(0, 0, 0, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 8px 20px -10px rgba(0, 0, 0, 0.65);
 }
 
 .sc-well {
-  background-color: #070b12;
-  border: 1px solid rgba(148, 163, 184, 0.11);
+  background-color: #06080b;
+  border: 1px solid rgba(255, 255, 255, 0.07);
   box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.65);
 }
 
@@ -229,7 +227,7 @@
 }
 
 .sc-focus:focus-visible {
-  outline: 2px solid var(--sc-sky);
+  outline: 2px solid var(--sc-accent);
   outline-offset: 2px;
 }
 

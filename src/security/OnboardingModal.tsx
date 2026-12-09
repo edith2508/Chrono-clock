@@ -58,7 +58,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
       key: 'camera',
       title: 'Camera Optics Access',
       desc: 'Required if this device acts as an autonomous security camera.',
-      icon: <Camera className="w-4 h-4 text-sky-400" />,
+      icon: <Camera className="w-4 h-4 text-amber-400" />,
     },
     {
       key: 'microphone',
@@ -79,7 +79,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
       key: 'sensorsAndStorage',
       title: 'Motion Sensors & Local Vault',
       desc: 'Powers accelerometer anti-theft pickup detection & persistent Evidence Vault storage.',
-      icon: <Activity className="w-4 h-4 text-violet-400" />,
+      icon: <Activity className="w-4 h-4 text-zinc-300" />,
     },
   ];
 
@@ -90,19 +90,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
       <div className="w-full max-w-lg rounded-2xl sc-card p-6 my-auto">
         <div className="flex items-start justify-between gap-4 mb-5">
           <div>
-            <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-wider font-semibold text-sky-400 mb-1.5">
+            <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-wider font-semibold text-amber-400 mb-1.5">
               <Smartphone className="w-3.5 h-3.5" />
               One-Time Hardware Calibration · {runtime === 'apk' ? 'Android APK' : 'Web Browser'}
             </div>
-            <h2 className="text-xl font-bold text-slate-100 tracking-tight">
+            <h2 className="text-xl font-bold text-zinc-100 tracking-tight">
               Device Permissions Setup
             </h2>
-            <p className="text-xs text-slate-400 mt-1">
+            <p className="text-xs text-zinc-400 mt-1">
               Grant only what this device needs. Monitor-only devices can skip camera permissions safely.
             </p>
           </div>
-          <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-400/25 flex items-center justify-center shrink-0">
-            <Shield className="w-5 h-5 text-sky-400" />
+          <div className="w-10 h-10 rounded-xl bg-amber-500/12 border border-amber-500/30 flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5 text-amber-400" />
           </div>
         </div>
 
@@ -120,8 +120,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
                     {row.icon}
                   </div>
                   <div>
-                    <div className="text-sm font-semibold text-slate-100">{row.title}</div>
-                    <div className="text-xs text-slate-400 leading-relaxed">{row.desc}</div>
+                    <div className="text-sm font-semibold text-zinc-100">{row.title}</div>
+                    <div className="text-xs text-zinc-400 leading-relaxed">{row.desc}</div>
                   </div>
                 </div>
                 <button
@@ -131,7 +131,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
                   className={`px-3.5 py-2 rounded-lg text-xs font-semibold shrink-0 transition-all ${
                     granted
                       ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 flex items-center gap-1.5'
-                      : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                      : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
                   }`}
                 >
                   {granted ? (
@@ -149,33 +149,24 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({onFinish}) => {
           })}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2 border-t border-white/10">
+          {!allDone && (
+            <button
+              type="button"
+              onClick={() => void grantAll()}
+              className="px-4 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-xs font-semibold text-amber-300 transition-colors"
+            >
+              Grant All Permissions
+            </button>
+          )}
           <button
             type="button"
             onClick={complete}
-            className="px-4 py-2.5 rounded-xl sc-well text-xs font-semibold text-slate-300 hover:text-white transition-colors"
+            className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-amber-500/15"
           >
-            Skip for Now (Safe)
+            {allDone ? 'Continue to Security Area' : 'Skip Setup & Continue'}
+            <ChevronRight className="w-4 h-4" />
           </button>
-
-          <div className="flex items-center gap-2.5">
-            {!allDone && (
-              <button
-                type="button"
-                onClick={() => void grantAll()}
-                className="px-4 py-2.5 rounded-xl border border-sky-400/40 bg-sky-500/10 hover:bg-sky-500/20 text-xs font-semibold text-sky-300 transition-colors"
-              >
-                Grant All
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={complete}
-              className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-sky-500/15"
-            >
-              Continue to Security Area <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
         </div>
       </div>
     </div>

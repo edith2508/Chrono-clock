@@ -78,20 +78,20 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
     <div className="sec-cmd min-h-dvh w-full flex flex-col justify-between p-4 sm:p-6 lg:p-10">
       <div className="max-w-5xl w-full mx-auto space-y-6">
         {/* Top Security Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+        <header className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400/20 to-slate-900 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-lg">
+            <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 shadow-lg">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-100">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-100">
                 Security Control Area
               </h1>
-              <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
-                <Smartphone className="w-3.5 h-3.5 text-sky-400" />
+              <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5">
+                <Smartphone className="w-3.5 h-3.5 text-amber-400" />
                 <span>{runtime === 'apk' ? 'Native Android APK' : 'Protected Web Console'}</span>
-                <span className="text-slate-600">·</span>
-                <span className="sc-mono text-slate-300">Unit #{cameraRoomId}</span>
+                <span className="text-zinc-600">·</span>
+                <span className="sc-mono text-zinc-300">Unit #{cameraRoomId}</span>
               </div>
             </div>
           </div>
@@ -100,23 +100,23 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
             <button
               type="button"
               onClick={() => setRelayModalOpen(true)}
-              className="px-3.5 py-2 rounded-xl sc-card hover:border-sky-400/45 text-xs font-semibold text-sky-300 flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl sc-card hover:border-amber-500/45 text-xs font-semibold text-amber-300 flex items-center gap-1.5"
             >
               <Server className="w-3.5 h-3.5" /> Relay &amp; Network
             </button>
             <button
               type="button"
               onClick={onChangePin}
-              className="px-3.5 py-2 rounded-xl sc-card hover:border-slate-600 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl sc-card hover:border-white/25 text-xs font-semibold text-zinc-200 flex items-center gap-1.5"
             >
               <KeyRound className="w-3.5 h-3.5 text-amber-400" /> Change PIN
             </button>
             <button
               type="button"
               onClick={onLockToClock}
-              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-100 flex items-center gap-1.5"
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-bold text-zinc-950 flex items-center gap-1.5"
             >
-              <Clock className="w-3.5 h-3.5 text-sky-400" /> Return to Clock
+              <Clock className="w-3.5 h-3.5" /> Return to Clock
             </button>
           </div>
         </header>
@@ -126,10 +126,10 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
           <button
             type="button"
             onClick={() => onSelectProfile('camera')}
-            className="text-left rounded-2xl sc-card hover:border-sky-400/60 p-6 transition-all group flex flex-col justify-between gap-6 relative overflow-hidden"
+            className="text-left rounded-2xl sc-card hover:border-amber-500/60 p-6 transition-all group flex flex-col justify-between gap-6 relative overflow-hidden"
           >
             <div className="flex items-start justify-between gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center text-sky-400">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
                 <Camera className="w-6 h-6" />
               </div>
               {isCameraActive ? (
@@ -138,18 +138,18 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
                   {isCameraRecording ? 'ACTIVE · REC' : 'ACTIVE STANDBY'}
                 </span>
               ) : (
-                <span className="px-2.5 py-1 rounded-lg sc-well text-slate-400 text-[11px] font-semibold">
+                <span className="px-2.5 py-1 rounded-lg sc-well text-zinc-400 text-[11px] font-semibold">
                   Standalone + Paired
                 </span>
               )}
             </div>
 
             <div>
-              <h2 className="text-lg font-bold text-slate-100 group-hover:text-sky-300 transition-colors flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-100 group-hover:text-amber-300 transition-colors flex items-center justify-between">
                 <span>Camera Device Profile</span>
-                <ChevronRight className="w-5 h-5 text-slate-500 group-hover:text-sky-400 group-hover:translate-x-0.5 transition-all" />
+                <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-amber-400 group-hover:translate-x-0.5 transition-all" />
               </h2>
-              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+              <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
                 Turn this device into an autonomous security camera. Runs independently on schedule, handles motion recording &amp; anti-theft, auto-locks back into the Bedside Clock, and syncs live with trusted Monitors.
               </p>
             </div>
@@ -164,48 +164,48 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
               <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center text-emerald-400">
                 <Monitor className="w-6 h-6" />
               </div>
-              <span className="px-2.5 py-1 rounded-lg sc-well text-slate-300 text-[11px] font-semibold sc-mono">
+              <span className="px-2.5 py-1 rounded-lg sc-well text-zinc-300 text-[11px] font-semibold sc-mono">
                 {connectedCamerasCount}/{pairedCamerasCount} Online
               </span>
             </div>
 
             <div>
-              <h2 className="text-lg font-bold text-slate-100 group-hover:text-emerald-300 transition-colors flex items-center justify-between">
+              <h2 className="text-lg font-bold text-zinc-100 group-hover:text-emerald-300 transition-colors flex items-center justify-between">
                 <span>Monitor Controller Profile</span>
-                <ChevronRight className="w-5 h-5 text-slate-500 group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all" />
+                <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all" />
               </h2>
-              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+              <p className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
                 Always-on-screen multi-camera live grid, instant remote hardware controls, persistent camera policy updates, live Device Health inspection, and remote Camera Vault control.
               </p>
             </div>
           </button>
         </section>
 
-        {/* Secondary Actions: Vault, Backup Keyring, Relay Info, Install */}
+        {/* Secondary Actions: Vault, Backup Keyring, Relay Status / Install */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <button
             type="button"
             onClick={() => onSelectProfile('vault')}
-            className="p-4 rounded-2xl sc-panel hover:border-amber-400/45 flex items-center justify-between transition-all"
+            className="p-4 rounded-2xl sc-panel hover:border-amber-500/45 flex items-center justify-between transition-all"
           >
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
                 <FolderLock className="w-5 h-5" />
               </div>
               <div className="text-left">
-                <div className="text-sm font-bold text-slate-100">Evidence Vault</div>
-                <div className="text-xs text-slate-400">
+                <div className="text-sm font-bold text-zinc-100">Evidence Vault</div>
+                <div className="text-xs text-zinc-400">
                   Play clips, snapshots &amp; locked evidence
                 </div>
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-slate-500" />
+            <ChevronRight className="w-4 h-4 text-zinc-500" />
           </button>
 
           <div className="p-4 rounded-2xl sc-panel flex flex-col justify-between gap-2.5">
             <div>
-              <div className="text-sm font-bold text-slate-100">Trusted Keys Backup</div>
-              <div className="text-xs text-slate-400">
+              <div className="text-sm font-bold text-zinc-100">Trusted Keys Backup</div>
+              <div className="text-xs text-zinc-400">
                 Preserve paired cameras &amp; keys across APK updates
               </div>
             </div>
@@ -213,7 +213,7 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
               <button
                 type="button"
                 onClick={downloadBackup}
-                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-sky-300 flex items-center justify-center gap-1"
+                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-amber-300 flex items-center justify-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" /> Export
               </button>
@@ -237,26 +237,16 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
 
           <div className="p-4 rounded-2xl sc-panel flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-100">
-                {runtime === 'apk' ? 'Relay Endpoint' : 'Install App'}
+              <div className="text-sm font-bold text-zinc-100">
+                {runtime === 'apk' ? 'Active Relay Endpoint' : 'Install App'}
               </div>
-              <div className="text-xs text-slate-400 truncate sc-mono">
+              <div className="text-xs text-zinc-400 truncate sc-mono">
                 {runtime === 'apk'
                   ? resolveRelayHttpBase()
                   : 'Install fullscreen stealth clock'}
               </div>
             </div>
-            {runtime === 'apk' ? (
-              <button
-                type="button"
-                onClick={() => setRelayModalOpen(true)}
-                className="px-3 py-2 rounded-xl sc-card text-xs font-semibold text-sky-300 shrink-0"
-              >
-                Configure
-              </button>
-            ) : (
-              <PWAInstallButton />
-            )}
+            {runtime !== 'apk' && <PWAInstallButton />}
           </div>
         </section>
       </div>

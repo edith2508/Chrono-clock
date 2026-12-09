@@ -150,7 +150,7 @@ export default function App() {
     <main
       onPointerDown={currentMode === 'camera' ? resetActivity : undefined}
       onKeyDown={currentMode === 'camera' ? resetActivity : undefined}
-      className="h-dvh w-screen bg-black text-slate-100 select-none overflow-y-auto overflow-x-hidden"
+      className="h-dvh w-screen bg-black text-zinc-100 select-none overflow-y-auto overflow-x-hidden"
     >
       {currentMode === 'disguise' && (
         <ClockDisguise

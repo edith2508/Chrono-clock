@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Delete, Lock, ShieldCheck, X} from 'lucide-react';
+import {Delete, Lock, ShieldCheck} from 'lucide-react';
 import {configureSecurityPin, isPinConfigured, verifySecurityPin} from '../core/vaultDb';
 
 interface PinSecurityModalProps {
@@ -120,21 +120,12 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
       <div
         className={`w-full max-w-sm rounded-2xl sc-card p-6 relative ${shake ? 'animate-pin-shake' : ''}`}
       >
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute top-4 right-4 p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors"
-          aria-label="Cancel unlock"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex items-center justify-center text-sky-400 mb-3 shadow-inner">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/12 border border-amber-500/35 flex items-center justify-center text-amber-400 mb-3 shadow-inner">
             {configured ? <Lock className="w-5 h-5" /> : <ShieldCheck className="w-5 h-5" />}
           </div>
-          <h2 className="text-lg font-semibold text-slate-100 tracking-tight">{title}</h2>
-          <p className="text-xs text-slate-400 mt-1">{subtitle}</p>
+          <h2 className="text-lg font-semibold text-zinc-100 tracking-tight">{title}</h2>
+          <p className="text-xs text-zinc-400 mt-1">{subtitle}</p>
         </div>
 
         {/* 4 PIN Indicators */}
@@ -146,8 +137,8 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
                 key={i}
                 className={`w-4 h-4 rounded-full transition-all duration-150 border ${
                   filled
-                    ? 'bg-sky-400 border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.6)] scale-110'
-                    : 'bg-slate-900 border-slate-700'
+                    ? 'bg-amber-400 border-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.55)] scale-110'
+                    : 'bg-[#06080b] border-zinc-700'
                 }`}
               />
             );
@@ -165,7 +156,7 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
               key={digit}
               type="button"
               onClick={() => pushDigit(digit)}
-              className="h-14 rounded-xl sc-panel hover:border-sky-400/45 active:scale-95 text-xl font-semibold text-slate-100 sc-mono transition-all"
+              className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 text-xl font-semibold text-zinc-100 sc-mono transition-all"
             >
               {digit}
             </button>
@@ -173,21 +164,21 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-14 rounded-xl sc-well text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
+            className="h-14 rounded-xl sc-well text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
           >
-            Clock
+            Back to Clock
           </button>
           <button
             type="button"
             onClick={() => pushDigit('0')}
-            className="h-14 rounded-xl sc-panel hover:border-sky-400/45 active:scale-95 text-xl font-semibold text-slate-100 sc-mono transition-all"
+            className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 text-xl font-semibold text-zinc-100 sc-mono transition-all"
           >
             0
           </button>
           <button
             type="button"
             onClick={() => setPin((p) => p.slice(0, -1))}
-            className="h-14 rounded-xl sc-well flex items-center justify-center text-slate-300 hover:text-white active:scale-95 transition-all"
+            className="h-14 rounded-xl sc-well flex items-center justify-center text-zinc-300 hover:text-white active:scale-95 transition-all"
             aria-label="Backspace"
           >
             <Delete className="w-5 h-5" />
