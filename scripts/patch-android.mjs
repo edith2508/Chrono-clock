@@ -35,6 +35,20 @@ if (fs.existsSync(manifestPath)) {
   console.log('Patched AndroidManifest.xml');
 }
 
+const rootBuildGradlePath = path.resolve('android/build.gradle');
+if (fs.existsSync(rootBuildGradlePath)) {
+  let gradle = fs.readFileSync(rootBuildGradlePath, 'utf8');
+  const mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2';
+  if (!gradle.includes(mirrorUrl)) {
+    gradle = gradle.replace(
+      /mavenCentral\(\)/g,
+      `maven { url "${mirrorUrl}" }\n        mavenCentral()`
+    );
+    fs.writeFileSync(rootBuildGradlePath, gradle, 'utf8');
+    console.log('Patched android/build.gradle with Google Maven Central mirror');
+  }
+}
+
 function findMainActivities(dir) {
   const results = [];
   if (!fs.existsSync(dir)) return results;
@@ -52,17 +66,7 @@ function findMainActivities(dir) {
 const javaActivities = findMainActivities(path.resolve('android/app/src/main/java'));
 for (const activityPath of javaActivities) {
   let code = fs.readFileSync(activityPath, 'utf8');
-  if (code.includes('onPermissionRequest')) continue;
-
-  const imports = [
-    'import android.webkit.PermissionRequest;',
-    'import android.webkit.WebChromeClient;',
-  ].join('\n');
-
-  code = code.replace(
-    'import com.getcapacitor.BridgeActivity;',
-    `import com.getcapacitor.BridgeActivity;\n${imports}`
-  );
+  if (code.includes('setMediaPlaybackRequiresUserGesture')) continue;
 
   const methodHook = `
     @Override
@@ -70,12 +74,6 @@ for (const activityPath of javaActivities) {
         super.onStart();
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-            this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    runOnUiThread(() -> request.grant(request.getResources()));
-                }
-            });
         }
     }
 `;
@@ -84,6 +82,6 @@ for (const activityPath of javaActivities) {
   if (lastBrace !== -1) {
     code = `${code.slice(0, lastBrace)}${methodHook}\n}${code.slice(lastBrace + 1)}`;
     fs.writeFileSync(activityPath, code, 'utf8');
-    console.log('Patched MainActivity.java for WebRTC WebView permissions:', activityPath);
+    console.log('Patched MainActivity.java for media autoplay bridge:', activityPath);
   }
 }

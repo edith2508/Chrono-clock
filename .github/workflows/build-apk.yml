@@ -36,6 +36,44 @@ jobs:
           yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
           "$SDKMGR" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package.json', '.github/workflows/build-apk.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Configure Gradle Maven mirror & network settings
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def googleMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = googleMirrorUrl
+              }
+          }
+          allprojects { project ->
+              project.buildscript.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = googleMirrorUrl
+              }
+              project.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = googleMirrorUrl
+              }
+          }
+          EOF
+          cat << 'EOF' > ~/.gradle/gradle.properties
+          org.gradle.workers.max=2
+          systemProp.org.gradle.internal.http.connectionTimeout=60000
+          systemProp.org.gradle.internal.http.socketTimeout=60000
+          EOF
+
       - name: Install dependencies & build web bundle
         run: |
           npm install --legacy-peer-deps
@@ -56,7 +94,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --max-workers=2
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
