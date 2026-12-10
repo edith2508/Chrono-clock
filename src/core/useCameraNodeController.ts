@@ -2,21 +2,30 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {
   CameraHardwareStatus,
   CameraHealthTelemetry,
+  CameraLifecycleState,
   CameraPolicy,
   CameraProtocolMessage,
   ConnectionLinkPhase,
   MonitorCommandPayload,
+  SecurityEventEntry,
+  SecurityEventKind,
   TrustedMonitorPeer,
   VaultMediaItem,
 } from './types';
 import {CameraMediaPipeline, isScheduleWindowActive} from './mediaPipeline';
 import {
   applyHardwareTorch,
+  checkNativeBatteryUnrestricted,
+  drainNativeBackgroundClips,
   getBatteryHealth,
+  getForegroundPlugin,
   getRuntimeLabel,
   getStorageQuotaStats,
+  releaseNativeBackgroundCamera,
+  requestNativeBatteryExemption,
   setNativeForegroundService,
   trackHasTorch,
+  updateNativeForegroundConfig,
 } from './platform';
 import {
   deleteVaultItem,
@@ -41,12 +50,15 @@ import {
   RoomCryptoContext,
 } from '../services/cryptoTrust';
 import {
+  playPttCue,
   playShutterSound,
+  playVoiceReplyOnSpeaker,
   startDeterrentSiren,
   stopDeterrentSiren,
   unlockAudioPlayback,
 } from '../services/sound';
 import {getAsyncProductionRtcConfig, getProductionRtcConfig, resolveRelayWsUrl} from './relayConfig';
+import {decodePairingToken, encodeDirectAnswerToken} from './pairingCodec';
 
 interface ConnectedMonitorPeer {
   clientId: string;
@@ -81,6 +93,9 @@ export function useCameraNodeController(options?: {
   const [torchOn, setTorchOn] = useState(false);
   const [sirenActive, setSirenActive] = useState(false);
   const [motionDetected, setMotionDetected] = useState(false);
+  const [soundDetected, setSoundDetected] = useState(false);
+  const [tamperDetected, setTamperDetected] = useState(false);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventEntry[]>([]);
   const [isRecording, setIsRecording] = useState(false);
   const [manualRecordLock, setManualRecordLock] = useState(false);
   const [recordingDurationSec, setRecordingDurationSec] = useState(0);
@@ -90,15 +105,19 @@ export function useCameraNodeController(options?: {
     monitorName: string;
     acquiredAt: number;
   } | null>(null);
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [health, setHealth] = useState<CameraHealthTelemetry>(() => ({
     cameraId: roomId,
     cameraName: policy.cameraName,
     policyVersion: policy.policyVersion,
     updatedBy: policy.updatedBy,
+    lifecycleState: 'off',
     runtime: getRuntimeLabel(),
     foregroundServiceActive: false,
+    batteryUnrestricted: null,
     hardwareStatus: 'stopped',
     contentionNotice: null,
+    privacyModeActive: Boolean(policy.privacyMode),
     batteryPct: null,
     isCharging: null,
     storageUsedMB: 0,
@@ -127,6 +146,9 @@ export function useCameraNodeController(options?: {
     postMotionRemainingSec: null,
     motionDetected: false,
     motionScore: 0,
+    soundDetected: false,
+    soundLevel: 0,
+    tamperDetected: false,
     activeTalkHolder: null,
     timestamp: Date.now(),
   }));
@@ -140,6 +162,13 @@ export function useCameraNodeController(options?: {
   const startedAtRef = useRef<number>(Date.now());
   const dimsRef = useRef({width: 1280, height: 720, fps: 25});
   const motionScoreRef = useRef(0);
+  const soundLevelRef = useRef(0);
+  const soundDetectedRef = useRef(soundDetected);
+  soundDetectedRef.current = soundDetected;
+  const tamperDetectedRef = useRef(tamperDetected);
+  tamperDetectedRef.current = tamperDetected;
+  const eventsRef = useRef<SecurityEventEntry[]>(securityEvents);
+  eventsRef.current = securityEvents;
   const manualLockRef = useRef(false);
   manualLockRef.current = manualRecordLock;
   const talkHolderRef = useRef(activeTalkHolder);
@@ -161,6 +190,9 @@ export function useCameraNodeController(options?: {
   const previewVisibleRef = useRef(Boolean(options?.isCameraPreviewVisible ?? true));
   previewVisibleRef.current = Boolean(options?.isCameraPreviewVisible ?? true);
   const fgActiveRef = useRef(false);
+  const batteryUnrestrictedRef = useRef<boolean | null>(null);
+  const nativeScreenListenerRef = useRef<{remove: () => Promise<void>} | null>(null);
+  const talkAudioHostRef = useRef<HTMLDivElement | null>(null);
 
   const pipelineRef = useRef<CameraMediaPipeline | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -179,6 +211,9 @@ export function useCameraNodeController(options?: {
   const recStartMsRef = useRef<number>(0);
   const postTimerDeadlineRef = useRef<number | null>(null);
   const motionClearTimerRef = useRef<number | null>(null);
+  const soundClearTimerRef = useRef<number | null>(null);
+  const tamperClearTimerRef = useRef<number | null>(null);
+  const cancelledTransfersRef = useRef<Set<string>>(new Set());
   const vaultSummaryRef = useRef({
     count: 0,
     lockedCount: 0,
@@ -186,6 +221,164 @@ export function useCameraNodeController(options?: {
     quotaMB: 512,
     lastSyncedAt: 0,
   });
+
+  const streamVaultItemToPeer = useCallback(
+    async (peer: ConnectedMonitorPeer, itemId: string) => {
+      const target = await getVaultItemById(itemId);
+      const ctx = cryptoRef.current;
+      if (!target || !peer.dc || peer.dc.readyState !== 'open' || !ctx) return;
+
+      const xferKey = `${peer.clientId}:${itemId}`;
+      cancelledTransfersRef.current.delete(xferKey);
+
+      const waitForBufferDrain = async (dc: RTCDataChannel) => {
+        if (dc.bufferedAmount <= 512 * 1024) return;
+        try {
+          dc.bufferedAmountLowThreshold = 256 * 1024;
+        } catch {}
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(fallbackTimer);
+            dc.removeEventListener('bufferedamountlow', finish);
+            resolve();
+          };
+          const fallbackTimer = window.setTimeout(finish, 180);
+          dc.addEventListener('bufferedamountlow', finish, {once: true});
+        });
+      };
+
+      const encodeBytesToB64 = (bytes: Uint8Array): string => {
+        let bin = '';
+        const step = 0x4000;
+        for (let off = 0; off < bytes.length; off += step) {
+          bin += String.fromCharCode(...bytes.subarray(off, off + step));
+        }
+        return btoa(bin);
+      };
+
+      try {
+        if (target.blob) {
+          const blob = target.blob;
+          const totalBytes = blob.size;
+          // Multiple of 3 bytes (24 KB) guarantees zero padding ambiguity per chunk
+          const RAW_CHUNK_BYTES = 24576;
+          const totalChunks = Math.max(1, Math.ceil(totalBytes / RAW_CHUNK_BYTES));
+
+          for (let ci = 0; ci < totalChunks; ci++) {
+            if (
+              cancelledTransfersRef.current.has(xferKey) ||
+              !peer.dc ||
+              peer.dc.readyState !== 'open'
+            ) {
+              break;
+            }
+            if (peer.dc.bufferedAmount > 512 * 1024) {
+              await waitForBufferDrain(peer.dc);
+            }
+            if (
+              cancelledTransfersRef.current.has(xferKey) ||
+              !peer.dc ||
+              peer.dc.readyState !== 'open'
+            ) {
+              break;
+            }
+            const start = ci * RAW_CHUNK_BYTES;
+            const end = Math.min(totalBytes, start + RAW_CHUNK_BYTES);
+            const buf = await blob.slice(start, end).arrayBuffer();
+            const chunkB64 = encodeBytesToB64(new Uint8Array(buf));
+
+            const msg: CameraProtocolMessage = {
+              type: 'VAULT_ITEM_CHUNK',
+              vaultTransfer: {
+                itemId: target.id,
+                chunkIndex: ci,
+                totalChunks,
+                totalBytes,
+                mimeType: target.mimeType,
+                kind: target.kind,
+                trigger: target.trigger,
+                timestamp: target.timestamp,
+                durationSec: target.durationSec,
+                cameraLabel: target.cameraLabel,
+                locked: target.locked,
+                note: target.note,
+                thumbnailDataUrl: ci === 0 ? target.thumbnailDataUrl : undefined,
+                dataB64Chunk: chunkB64,
+              },
+              timestamp: Date.now(),
+            };
+            peer.dc.send(JSON.stringify(await ctx.encrypt(msg)));
+          }
+        } else if (target.dataUrl) {
+          const commaIdx = target.dataUrl.indexOf(',');
+          const rawB64 = commaIdx >= 0 ? target.dataUrl.slice(commaIdx + 1) : target.dataUrl;
+          // Multiple of 4 Base64 chars (32 KB text = 24 KB binary)
+          const B64_CHUNK_CHARS = 32768;
+          const totalChunks = Math.max(1, Math.ceil(rawB64.length / B64_CHUNK_CHARS));
+
+          for (let ci = 0; ci < totalChunks; ci++) {
+            if (
+              cancelledTransfersRef.current.has(xferKey) ||
+              !peer.dc ||
+              peer.dc.readyState !== 'open'
+            ) {
+              break;
+            }
+            if (peer.dc.bufferedAmount > 512 * 1024) {
+              await waitForBufferDrain(peer.dc);
+            }
+            const slice = rawB64.slice(ci * B64_CHUNK_CHARS, (ci + 1) * B64_CHUNK_CHARS);
+            const msg: CameraProtocolMessage = {
+              type: 'VAULT_ITEM_CHUNK',
+              vaultTransfer: {
+                itemId: target.id,
+                chunkIndex: ci,
+                totalChunks,
+                totalBytes: target.sizeBytes,
+                mimeType: target.mimeType,
+                kind: target.kind,
+                trigger: target.trigger,
+                timestamp: target.timestamp,
+                durationSec: target.durationSec,
+                cameraLabel: target.cameraLabel,
+                locked: target.locked,
+                note: target.note,
+                thumbnailDataUrl: ci === 0 ? target.thumbnailDataUrl : undefined,
+                dataB64Chunk: slice,
+              },
+              timestamp: Date.now(),
+            };
+            peer.dc.send(JSON.stringify(await ctx.encrypt(msg)));
+          }
+        }
+      } catch {
+      } finally {
+        cancelledTransfersRef.current.delete(xferKey);
+      }
+    },
+    []
+  );
+
+  const getOrCreateTalkAudioHost = useCallback((): HTMLDivElement | null => {
+    if (typeof document === 'undefined') return null;
+    if (talkAudioHostRef.current && document.body.contains(talkAudioHostRef.current)) {
+      return talkAudioHostRef.current;
+    }
+    const host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.position = 'fixed';
+    host.style.width = '0px';
+    host.style.height = '0px';
+    host.style.overflow = 'hidden';
+    host.style.pointerEvents = 'none';
+    host.style.opacity = '0';
+    document.body.appendChild(host);
+    talkAudioHostRef.current = host;
+    return host;
+  }, []);
 
   const refreshVaultSummary = useCallback(async () => {
     const [sum, stor] = await Promise.all([getVaultSummary(roomId), getStorageQuotaStats()]);
@@ -228,6 +421,7 @@ export function useCameraNodeController(options?: {
         try {
           peer.talkAudioEl.pause();
           peer.talkAudioEl.srcObject = null;
+          peer.talkAudioEl.remove();
         } catch {}
         peer.talkAudioEl = null;
       }
@@ -243,6 +437,7 @@ export function useCameraNodeController(options?: {
       if (talkHolderRef.current?.monitorId === peer.monitorId) {
         setActiveTalkHolder(null);
         talkHolderRef.current = null;
+        syncTalkAudioElements(null);
       }
       if (peersRef.current.size === 0 && activeRef.current) {
         setLinkPhase(relayConnectedRef.current ? 'waiting_peer' : 'recovering');
@@ -251,7 +446,7 @@ export function useCameraNodeController(options?: {
         monitorsConnected: peersRef.current.size,
       });
     },
-    []
+    [syncTalkAudioElements]
   );
 
   const sendToPeer = useCallback(
@@ -308,6 +503,28 @@ export function useCameraNodeController(options?: {
     });
   }, []);
 
+  const recordSecurityEvent = useCallback(
+    (kind: SecurityEventKind, message: string) => {
+      const entry: SecurityEventEntry = {
+        id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        cameraId: roomId,
+        cameraName: policyRef.current.cameraName,
+        kind,
+        message,
+        timestamp: Date.now(),
+      };
+      const next = [entry, ...eventsRef.current].slice(0, 60);
+      eventsRef.current = next;
+      setSecurityEvents(next);
+      void broadcastToMonitors({
+        type: 'EVENT_LOG_RES',
+        events: next,
+        timestamp: Date.now(),
+      });
+    },
+    [broadcastToMonitors, roomId]
+  );
+
   const updateAndBroadcastPolicy = useCallback(
     (patch: Partial<CameraPolicy>, actor: string) => {
       const current = policyRef.current;
@@ -325,15 +542,33 @@ export function useCameraNodeController(options?: {
       saveCameraPolicy(next);
       setPolicyState(next);
       pipelineRef.current?.updatePolicy(next);
+      if (activeRef.current) {
+        void updateNativeForegroundConfig({
+          lens: next.lens,
+          motionEnabled: !next.privacyMode && isScheduleWindowActive(next) && next.eventMotionEnabled,
+          continuousRecording:
+            !next.privacyMode && isScheduleWindowActive(next) && next.recordingStrategy === 'continuous',
+          sensitivity: next.motionSensitivity,
+          micEnabled: next.micEnabled && !next.privacyMode,
+          postMotionSec: next.postMotionSec,
+          allowScreenOffCapture: next.allowScreenOffNativeCapture,
+        });
+      }
 
       const armedNow = isScheduleWindowActive(next);
       const pipe = pipelineRef.current;
       if (pipe) {
-        if (!armedNow) {
+        if (!armedNow || next.privacyMode) {
           setMotionDetected(false);
+          setSoundDetected(false);
+          setTamperDetected(false);
           motionScoreRef.current = 0;
+          soundLevelRef.current = 0;
           if (pipe.isRecordingActive() && !manualLockRef.current) {
-            void pipe.finalizeActiveRecording('schedule_boundary', 'Saved cleanly on Disarm');
+            void pipe.finalizeActiveRecording(
+              'schedule_boundary',
+              next.privacyMode ? 'Saved cleanly on Privacy Shutter' : 'Saved cleanly on Disarm'
+            );
             setIsRecording(false);
             setRecordingDurationSec(0);
             postTimerDeadlineRef.current = null;
@@ -360,14 +595,27 @@ export function useCameraNodeController(options?: {
         }
       }
 
+      if (typeof patch.privacyMode === 'boolean' && patch.privacyMode !== current.privacyMode) {
+        recordSecurityEvent(
+          'privacy',
+          patch.privacyMode ? `${actor}: Privacy Shutter enabled (feed paused)` : `${actor}: Live feed resumed`
+        );
+      } else if (patch.armStatus && patch.armStatus !== current.armStatus) {
+        recordSecurityEvent('policy', `${actor}: Mode changed to ${patch.armStatus.toUpperCase()}`);
+      }
+
       const snapshotHealth: CameraHealthTelemetry = {
         ...healthRef.current,
         cameraName: next.cameraName,
         policyVersion: next.policyVersion,
         updatedBy: actor,
+        privacyModeActive: Boolean(next.privacyMode),
         scheduleArmedNow: armedNow,
-        motionDetected: armedNow ? healthRef.current.motionDetected : false,
-        motionScore: armedNow ? motionScoreRef.current : 0,
+        motionDetected: armedNow && !next.privacyMode ? healthRef.current.motionDetected : false,
+        motionScore: armedNow && !next.privacyMode ? motionScoreRef.current : 0,
+        soundDetected: armedNow && !next.privacyMode ? soundDetectedRef.current : false,
+        soundLevel: armedNow && !next.privacyMode ? soundLevelRef.current : 0,
+        tamperDetected: armedNow && !next.privacyMode ? tamperDetectedRef.current : false,
         timestamp: Date.now(),
       };
       healthRef.current = snapshotHealth;
@@ -381,7 +629,7 @@ export function useCameraNodeController(options?: {
       });
       return next;
     },
-    [broadcastToMonitors]
+    [broadcastToMonitors, recordSecurityEvent]
   );
 
   const captureSnapshot = useCallback(
@@ -493,11 +741,12 @@ export function useCameraNodeController(options?: {
           timestamp: Date.now(),
         });
       }
+      recordSecurityEvent('theft', `Anti-Theft triggered (${reason})`);
       if (p.antiTheft.lockClockPin && !forceTest) {
         options?.onTheftLockToClock?.(reason);
       }
     },
-    [broadcastToMonitors, options]
+    [broadcastToMonitors, options, recordSecurityEvent]
   );
 
   const handleMonitorCommand = useCallback(
@@ -531,6 +780,7 @@ export function useCameraNodeController(options?: {
         const want = cmd.enabled ?? !sirenActiveRef.current;
         if (want) {
           startDeterrentSiren(setSirenActive);
+          recordSecurityEvent('theft', `${cmd.monitorName}: Siren activated remotely`);
           ackMsg = 'Siren activated';
         } else {
           stopDeterrentSiren(setSirenActive);
@@ -539,15 +789,16 @@ export function useCameraNodeController(options?: {
             void applyHardwareTorch(pipelineRef.current?.getRawStream() || null, false);
             setTorchOn(false);
           }
+          recordSecurityEvent('policy', `${cmd.monitorName}: Siren silenced`);
           ackMsg = 'Siren silenced';
         }
       } else if (cmd.type === 'HOLD_TALK_START') {
         const holder = talkHolderRef.current;
-        if (holder && holder.monitorId !== cmd.monitorId && Date.now() - holder.acquiredAt < 15_000) {
+        if (holder && holder.monitorId !== cmd.monitorId && Date.now() - holder.acquiredAt < 45_000) {
           await sendToPeer(peer, {
             type: 'TALK_MUTEX_DENIED',
             cmdId: cmd.cmdId,
-            message: `Hold-to-Talk active on ${holder.monitorName}`,
+            message: `Intercom active on ${holder.monitorName}`,
             timestamp: Date.now(),
           });
           return;
@@ -559,20 +810,72 @@ export function useCameraNodeController(options?: {
         };
         setActiveTalkHolder(nextHolder);
         talkHolderRef.current = nextHolder;
+        playPttCue(true);
         syncTalkAudioElements(cmd.monitorId);
+        await sendToPeer(peer, {
+          type: 'TALK_MUTEX_GRANTED',
+          cmdId: cmd.cmdId,
+          timestamp: Date.now(),
+        });
+        void broadcastToMonitors({
+          type: 'POLICY_AND_HEALTH',
+          policy: policyRef.current,
+          health: {
+            ...healthRef.current,
+            activeTalkHolder: nextHolder,
+            timestamp: Date.now(),
+          },
+          timestamp: Date.now(),
+        });
         ackMsg = 'Intercom audio active';
+      } else if (cmd.type === 'HOLD_TALK_PING') {
+        if (talkHolderRef.current?.monitorId === cmd.monitorId) {
+          const refreshed = {...talkHolderRef.current, acquiredAt: Date.now()};
+          setActiveTalkHolder(refreshed);
+          talkHolderRef.current = refreshed;
+          syncTalkAudioElements(cmd.monitorId);
+        }
+        return;
       } else if (cmd.type === 'HOLD_TALK_END') {
         if (talkHolderRef.current?.monitorId === cmd.monitorId) {
           setActiveTalkHolder(null);
           talkHolderRef.current = null;
           syncTalkAudioElements(null);
+          playPttCue(false);
+          void broadcastToMonitors({
+            type: 'POLICY_AND_HEALTH',
+            policy: policyRef.current,
+            health: {
+              ...healthRef.current,
+              activeTalkHolder: null,
+              timestamp: Date.now(),
+            },
+            timestamp: Date.now(),
+          });
         }
         ackMsg = 'Intercom released';
+      } else if (cmd.type === 'SPEAK_PRESET' && cmd.spokenText?.trim()) {
+        const res = await playVoiceReplyOnSpeaker({
+          spokenText: cmd.spokenText.trim().slice(0, 140),
+          volume: 0.95,
+        });
+        ackOk = res.ok;
+        ackMsg = res.ok
+          ? `Spoke on speaker: "${cmd.spokenText.trim().slice(0, 48)}"`
+          : res.message;
+        if (res.ok) {
+          recordSecurityEvent('peer', `${cmd.monitorName} spoke: "${cmd.spokenText.trim().slice(0, 60)}"`);
+        }
       } else if (cmd.type === 'REQUEST_HEALTH') {
         await sendToPeer(peer, {
           type: 'POLICY_AND_HEALTH',
           policy: policyRef.current,
           health: healthRef.current,
+          timestamp: Date.now(),
+        });
+        await sendToPeer(peer, {
+          type: 'EVENT_LOG_RES',
+          events: eventsRef.current,
           timestamp: Date.now(),
         });
         ackMsg = 'Telemetry refreshed';
@@ -589,6 +892,7 @@ export function useCameraNodeController(options?: {
           setIsRecording(true);
           if (!recStartMsRef.current) recStartMsRef.current = Date.now();
         }
+        recordSecurityEvent('motion', `${cmd.monitorName}: Remote motion test triggered`);
         void broadcastToMonitors({
           type: 'MOTION_ALERT',
           message: `${policyRef.current.cameraName}: Remote motion test triggered`,
@@ -622,52 +926,14 @@ export function useCameraNodeController(options?: {
           timestamp: Date.now(),
         });
         ackMsg = 'Deleted file from Camera vault';
+      } else if (cmd.type === 'VAULT_ITEM_CANCEL_REQ' && cmd.itemId) {
+        cancelledTransfersRef.current.add(`${peer.clientId}:${cmd.itemId}`);
+        ackMsg = 'Transfer cancelled';
       } else if (cmd.type === 'VAULT_ITEM_DOWNLOAD_REQ' && cmd.itemId) {
         const target = await getVaultItemById(cmd.itemId);
         if (target && peer.dc?.readyState === 'open' && cryptoRef.current) {
-          let rawB64 = '';
-          if (target.blob) {
-            const buf = await target.blob.arrayBuffer();
-            const bytes = new Uint8Array(buf);
-            let bin = '';
-            const step = 0x8000;
-            for (let off = 0; off < bytes.length; off += step) {
-              bin += String.fromCharCode(...bytes.subarray(off, off + step));
-            }
-            rawB64 = btoa(bin);
-          } else if (target.dataUrl) {
-            const commaIdx = target.dataUrl.indexOf(',');
-            rawB64 = commaIdx >= 0 ? target.dataUrl.slice(commaIdx + 1) : target.dataUrl;
-          }
-
-          const CHUNK_SIZE = 28672;
-          const totalChunks = Math.max(1, Math.ceil(rawB64.length / CHUNK_SIZE));
-          for (let ci = 0; ci < totalChunks; ci++) {
-            if (peer.dc?.readyState !== 'open') break;
-            if (peer.dc.bufferedAmount > 512 * 1024) {
-              await new Promise((r) => setTimeout(r, 40));
-            }
-            const slice = rawB64.slice(ci * CHUNK_SIZE, (ci + 1) * CHUNK_SIZE);
-            const msg: CameraProtocolMessage = {
-              type: 'VAULT_ITEM_CHUNK',
-              vaultTransfer: {
-                itemId: target.id,
-                chunkIndex: ci,
-                totalChunks,
-                mimeType: target.mimeType,
-                kind: target.kind,
-                trigger: target.trigger,
-                timestamp: target.timestamp,
-                durationSec: target.durationSec,
-                cameraLabel: target.cameraLabel,
-                thumbnailDataUrl: ci === 0 ? target.thumbnailDataUrl : undefined,
-                dataB64Chunk: slice,
-              },
-              timestamp: Date.now(),
-            };
-            peer.dc.send(JSON.stringify(await cryptoRef.current.encrypt(msg)));
-          }
-          ackMsg = 'File transfer sent';
+          void streamVaultItemToPeer(peer, target.id);
+          ackMsg = 'Streaming Vault transfer started';
         } else {
           ackOk = false;
           ackMsg = 'Requested Vault item not found';
@@ -686,11 +952,13 @@ export function useCameraNodeController(options?: {
     [
       broadcastToMonitors,
       captureSnapshot,
+      recordSecurityEvent,
       refreshVaultSummary,
       roomId,
       sendToPeer,
       startOrStopManualRecording,
       stopTorchStrobe,
+      streamVaultItemToPeer,
       syncTalkAudioElements,
       updateAndBroadcastPolicy,
     ]
@@ -708,6 +976,8 @@ export function useCameraNodeController(options?: {
           const isHolder = talkHolderRef.current?.monitorId === peerObj.monitorId;
           audioEl.muted = !isHolder;
           audioEl.volume = isHolder ? 1.0 : 0.0;
+          const host = getOrCreateTalkAudioHost();
+          if (host) host.appendChild(audioEl);
           peerObj.talkAudioEl = audioEl;
           void audioEl.play().catch(() => {});
         }
@@ -722,7 +992,8 @@ export function useCameraNodeController(options?: {
           pipelineRef.current?.setPowerContext({
             monitorsConnected: peersRef.current.size,
           });
-          // Proactively push current Policy, Health, and Vault file index to Monitor on connect!
+          recordSecurityEvent('peer', `Monitor connected: ${peerObj.monitorName}`);
+          // Proactively push current Policy, Health, Vault file index, and Event log to Monitor on connect!
           await sendToPeer(peerObj, {
             type: 'POLICY_AND_HEALTH',
             policy: policyRef.current,
@@ -741,6 +1012,19 @@ export function useCameraNodeController(options?: {
             vaultItems: meta,
             timestamp: Date.now(),
           });
+          await sendToPeer(peerObj, {
+            type: 'EVENT_LOG_RES',
+            events: eventsRef.current,
+            timestamp: Date.now(),
+          });
+        };
+
+        dc.onclose = () => {
+          if (talkHolderRef.current?.monitorId === peerObj.monitorId) {
+            setActiveTalkHolder(null);
+            talkHolderRef.current = null;
+            syncTalkAudioElements(null);
+          }
         };
 
         dc.onmessage = async (mEv) => {
@@ -774,7 +1058,15 @@ export function useCameraNodeController(options?: {
         }
       };
     },
-    [cleanupPeer, handleMonitorCommand, roomId, sendToPeer]
+    [
+      cleanupPeer,
+      getOrCreateTalkAudioHost,
+      handleMonitorCommand,
+      recordSecurityEvent,
+      roomId,
+      sendToPeer,
+      syncTalkAudioElements,
+    ]
   );
 
   const connectPinDiscoverySocket = useCallback(async (pin: string) => {
@@ -787,9 +1079,11 @@ export function useCameraNodeController(options?: {
       const old = offlineWsRef.current;
       offlineWsRef.current = null;
       try {
+        if (old.readyState === WebSocket.OPEN) old.send(JSON.stringify({type: 'leave'}));
         old.close();
       } catch {}
     }
+    if (!policyRef.current.allowQuickPinPairing) return;
 
     const connectAttempt = (attempt = 0) => {
       if (!activeRef.current) return;
@@ -937,6 +1231,18 @@ export function useCameraNodeController(options?: {
             setRelayConnected(false);
             return;
           }
+          if (raw.type === 'peer-left' && raw.role === 'controller') {
+            const leftClientId =
+              typeof raw.clientId === 'string'
+                ? raw.clientId
+                : typeof raw.fromClientId === 'string'
+                  ? raw.fromClientId
+                  : '';
+            if (leftClientId) {
+              cleanupPeer(leftClientId);
+            }
+            return;
+          }
 
           const fromId = typeof raw.fromClientId === 'string' ? raw.fromClientId : '';
 
@@ -1079,11 +1385,52 @@ export function useCameraNodeController(options?: {
     }, 15_000);
   }, [accessKey, attachPeerHandlers, cleanupPeer, connectPinDiscoverySocket, roomId]);
 
-  // Dynamically re-bind PIN discovery room whenever user clicks "New PIN" while Camera is active
+  // Dynamically re-bind Quick PIN discovery room whenever user toggles PIN or rotates PIN
   useEffect(() => {
     if (!isCameraActive) return;
     void connectPinDiscoverySocket(policy.offlinePin);
-  }, [connectPinDiscoverySocket, isCameraActive, policy.offlinePin]);
+  }, [connectPinDiscoverySocket, isCameraActive, policy.allowQuickPinPairing, policy.offlinePin]);
+
+  const importNativeScreenOffClips = useCallback(async () => {
+    const clips = await drainNativeBackgroundClips();
+    if (clips.length === 0) return;
+    for (const c of clips) {
+      try {
+        const bin = atob(c.base64Data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], {type: c.mimeType || 'video/mp4'});
+        await saveVaultItem(
+          {
+            id: `bg_${c.timestamp}_${Math.random().toString(36).slice(2, 6)}`,
+            cameraRoomId: roomId,
+            cameraLabel: policyRef.current.cameraName,
+            kind: 'clip',
+            trigger: c.trigger === 'continuous' ? 'continuous' : 'motion',
+            timestamp: c.timestamp,
+            durationSec: c.durationSec,
+            sizeBytes: blob.size,
+            mimeType: c.mimeType || 'video/mp4',
+            locked: false,
+            thumbnailDataUrl: c.thumbnailDataUrl,
+            blob,
+            note: 'Captured natively while screen was locked off',
+            source: 'camera',
+          },
+          policyRef.current.maxVaultMB
+        );
+      } catch {}
+    }
+    await refreshVaultSummary();
+    if (peersRef.current.size > 0) {
+      const meta = await listVaultMetadata(roomId, 60);
+      void broadcastToMonitors({
+        type: 'VAULT_LIST_RES',
+        vaultItems: meta,
+        timestamp: Date.now(),
+      });
+    }
+  }, [broadcastToMonitors, refreshVaultSummary, roomId]);
 
   const startCamera = useCallback(async () => {
     if (activeRef.current) return;
@@ -1093,8 +1440,24 @@ export function useCameraNodeController(options?: {
     setLinkPhase('relay_connecting');
     void unlockAudioPlayback();
 
-    const fgActive = await setNativeForegroundService(true, 'Bedside Clock');
-    fgActiveRef.current = fgActive;
+    const fgPlugin = getForegroundPlugin();
+    if (fgPlugin?.addListener && !nativeScreenListenerRef.current) {
+      nativeScreenListenerRef.current = await fgPlugin
+        .addListener('screenStateChanged', async (ev) => {
+          if (!activeRef.current) return;
+          const isOff = Boolean(ev?.screenOff);
+          if (isOff) {
+            if (policyRef.current.allowScreenOffNativeCapture) {
+              await pipelineRef.current?.suspendForNativeScreenOff();
+            }
+          } else {
+            await importNativeScreenOffClips();
+            await releaseNativeBackgroundCamera();
+            await pipelineRef.current?.resumeFromNativeScreenOff();
+          }
+        })
+        .catch(() => null);
+    }
 
     const pipe = new CameraMediaPipeline(policyRef.current, {
       onStatusChange: (status, notice) => {
@@ -1129,9 +1492,50 @@ export function useCameraNodeController(options?: {
       onMotionLevel: (scorePct) => {
         motionScoreRef.current = scorePct;
       },
+      onSoundLevel: (levelPct) => {
+        soundLevelRef.current = levelPct;
+      },
+      onSoundDetected: (levelPct) => {
+        const p = policyRef.current;
+        if (!isScheduleWindowActive(p) || p.privacyMode || !p.audioDetectionEnabled) return;
+        setSoundDetected(true);
+        if (soundClearTimerRef.current !== null) clearTimeout(soundClearTimerRef.current);
+        soundClearTimerRef.current = window.setTimeout(() => setSoundDetected(false), 4000);
+
+        postTimerDeadlineRef.current = Date.now() + p.postMotionSec * 1000;
+        if (p.recordingStrategy === 'event' && pipelineRef.current) {
+          const started = pipelineRef.current.startRecording('sound', false);
+          if (started) {
+            setIsRecording(true);
+            if (!recStartMsRef.current) recStartMsRef.current = Date.now();
+          }
+        }
+        recordSecurityEvent('sound', `Loud sound detected (${levelPct}% level)`);
+        if (p.notifyMonitorOnMotion) {
+          void broadcastToMonitors({
+            type: 'SOUND_ALERT',
+            message: `${p.cameraName}: Loud audio spike (${levelPct}%)`,
+            timestamp: Date.now(),
+          });
+        }
+      },
+      onTamperDetected: () => {
+        const p = policyRef.current;
+        if (!isScheduleWindowActive(p) || p.privacyMode || !p.tamperDetectEnabled) return;
+        setTamperDetected(true);
+        if (tamperClearTimerRef.current !== null) clearTimeout(tamperClearTimerRef.current);
+        tamperClearTimerRef.current = window.setTimeout(() => setTamperDetected(false), 6000);
+
+        recordSecurityEvent('tamper', 'Lens obstruction / sudden blackout tamper detected');
+        void broadcastToMonitors({
+          type: 'TAMPER_ALERT',
+          message: `${p.cameraName}: Possible lens cover / sabotage obstruction`,
+          timestamp: Date.now(),
+        });
+      },
       onMotionDetected: () => {
         const p = policyRef.current;
-        if (!isScheduleWindowActive(p)) return;
+        if (!isScheduleWindowActive(p) || p.privacyMode) return;
         setMotionDetected(true);
         if (motionClearTimerRef.current !== null) {
           clearTimeout(motionClearTimerRef.current);
@@ -1149,6 +1553,7 @@ export function useCameraNodeController(options?: {
             if (!recStartMsRef.current) recStartMsRef.current = Date.now();
           }
         }
+        recordSecurityEvent('motion', 'Motion detected inside active zone');
         if (p.notifyMonitorOnMotion) {
           void broadcastToMonitors({
             type: 'MOTION_ALERT',
@@ -1184,6 +1589,7 @@ export function useCameraNodeController(options?: {
         };
         await saveVaultItem(item, policyRef.current.maxVaultMB);
         await refreshVaultSummary();
+        recordSecurityEvent('clip', `Saved ${durationSec}s ${trigger} clip to Vault`);
         if (peersRef.current.size > 0) {
           const meta = await listVaultMetadata(roomId, 60);
           void broadcastToMonitors({
@@ -1201,6 +1607,23 @@ export function useCameraNodeController(options?: {
     });
     pipelineRef.current = pipe;
     await pipe.start();
+
+    // Start Android 7-17 Foreground Service AFTER camera runtime permission is granted by pipe.start()
+    // (Prevents Android 14/15/16/17 SecurityException when FGS type=camera starts before permission)
+    const armedInit = isScheduleWindowActive(policyRef.current);
+    const svc = await setNativeForegroundService(true, 'Bedside Clock', {
+      lens: policyRef.current.lens,
+      motionEnabled: armedInit && policyRef.current.eventMotionEnabled,
+      continuousRecording: armedInit && policyRef.current.recordingStrategy === 'continuous',
+      sensitivity: policyRef.current.motionSensitivity,
+      micEnabled: policyRef.current.micEnabled,
+      postMotionSec: policyRef.current.postMotionSec,
+      allowScreenOffCapture: policyRef.current.allowScreenOffNativeCapture,
+    });
+    fgActiveRef.current = svc.active;
+    batteryUnrestrictedRef.current = svc.batteryUnrestricted;
+    setBatteryUnrestricted(svc.batteryUnrestricted);
+
     await refreshVaultSummary();
     setPreviewStream(pipe.getCompositedStream());
 
@@ -1219,8 +1642,20 @@ export function useCameraNodeController(options?: {
       ).wakeLock;
       if (wl) wakeLockRef.current = await wl.request('screen');
     } catch {}
-    setHealth((h) => ({...h, foregroundServiceActive: fgActive}));
-  }, [broadcastToMonitors, refreshVaultSummary, replacePeerTracks, roomId, setupSignalingAndPeers]);
+    setHealth((h) => ({
+      ...h,
+      foregroundServiceActive: svc.active,
+      batteryUnrestricted: svc.batteryUnrestricted,
+    }));
+  }, [
+    broadcastToMonitors,
+    importNativeScreenOffClips,
+    recordSecurityEvent,
+    refreshVaultSummary,
+    replacePeerTracks,
+    roomId,
+    setupSignalingAndPeers,
+  ]);
 
   const stopCamera = useCallback(async () => {
     setIsCameraActive(false);
@@ -1228,6 +1663,11 @@ export function useCameraNodeController(options?: {
     setRelayConnected(false);
     setLinkPhase('idle');
     stopTorchStrobe();
+
+    if (nativeScreenListenerRef.current) {
+      await nativeScreenListenerRef.current.remove().catch(() => {});
+      nativeScreenListenerRef.current = null;
+    }
 
     if (wsReconnectTimerRef.current !== null) {
       clearTimeout(wsReconnectTimerRef.current);
@@ -1245,6 +1685,14 @@ export function useCameraNodeController(options?: {
       clearTimeout(motionClearTimerRef.current);
       motionClearTimerRef.current = null;
     }
+    if (soundClearTimerRef.current !== null) {
+      clearTimeout(soundClearTimerRef.current);
+      soundClearTimerRef.current = null;
+    }
+    if (tamperClearTimerRef.current !== null) {
+      clearTimeout(tamperClearTimerRef.current);
+      tamperClearTimerRef.current = null;
+    }
     if (wakeLockRef.current) {
       try {
         await wakeLockRef.current.release?.();
@@ -1256,6 +1704,8 @@ export function useCameraNodeController(options?: {
     setIsRecording(false);
     setManualRecordLock(false);
     setMotionDetected(false);
+    setSoundDetected(false);
+    setTamperDetected(false);
     setPostMotionRemainingSec(null);
     postTimerDeadlineRef.current = null;
 
@@ -1264,15 +1714,37 @@ export function useCameraNodeController(options?: {
     setPreviewStream(null);
 
     Array.from(peersRef.current.keys()).forEach((k) => cleanupPeer(k));
-    wsRef.current?.close();
-    wsRef.current = null;
-    offlineWsRef.current?.close();
-    offlineWsRef.current = null;
+    if (talkAudioHostRef.current) {
+      try {
+        talkAudioHostRef.current.remove();
+      } catch {}
+      talkAudioHostRef.current = null;
+    }
+    if (wsRef.current) {
+      try {
+        if (wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({type: 'leave'}));
+        }
+        wsRef.current.close();
+      } catch {}
+      wsRef.current = null;
+    }
+    if (offlineWsRef.current) {
+      try {
+        if (offlineWsRef.current.readyState === WebSocket.OPEN) {
+          offlineWsRef.current.send(JSON.stringify({type: 'leave'}));
+        }
+        offlineWsRef.current.close();
+      } catch {}
+      offlineWsRef.current = null;
+    }
 
+    await releaseNativeBackgroundCamera();
+    await importNativeScreenOffClips();
     await setNativeForegroundService(false);
     fgActiveRef.current = false;
     setHardwareStatus('stopped');
-  }, [cleanupPeer, stopTorchStrobe]);
+  }, [cleanupPeer, importNativeScreenOffClips, stopTorchStrobe]);
 
   // Sync Camera preview visibility to adaptive FPS power manager
   useEffect(() => {
@@ -1316,26 +1788,20 @@ export function useCameraNodeController(options?: {
     };
   }, [isCameraActive, setupSignalingAndPeers]);
 
-  // Zero-Server Offline QR Handshake: Camera accepts an Offer QR from Monitor and outputs an Answer QR
+  // Zero-Server Offline QR Handshake: Camera scans Monitor's Offer QR (CC2O or JSON) and outputs Answer QR (CC2A)
   const acceptDirectQrOffer = useCallback(
     async (offerStr: string): Promise<{ok: boolean; answerPayload?: string; error?: string}> => {
       try {
-        const parsed = JSON.parse(offerStr.trim()) as {
-          k?: string;
-          id?: string;
-          monId?: string;
-          monName?: string;
-          sdp?: RTCSessionDescriptionInit;
-        };
-        if (parsed.k !== 'cc_direct_offer' || !parsed.sdp) {
-          return {ok: false, error: 'Invalid Direct QR Offer code.'};
+        const decoded = await decodePairingToken(offerStr);
+        if (!decoded || decoded.kind !== 'direct_offer' || !decoded.sdp) {
+          return {ok: false, error: 'Invalid Direct Offline Offer QR code.'};
         }
 
         const ctx = cryptoRef.current || (await createRoomCryptoContext(roomId, accessKey));
         cryptoRef.current = ctx;
 
-        const monitorId = parsed.monId || `direct_${Date.now()}`;
-        const monitorName = parsed.monName || 'Direct QR Monitor';
+        const monitorId = decoded.monId || `direct_${Date.now()}`;
+        const monitorName = decoded.monName || 'Direct Offline Monitor';
         cleanupPeer(monitorId);
 
         setLinkPhase('negotiating');
@@ -1367,7 +1833,7 @@ export function useCameraNodeController(options?: {
           })
         );
 
-        await pc.setRemoteDescription(new RTCSessionDescription(parsed.sdp));
+        await pc.setRemoteDescription(new RTCSessionDescription(decoded.sdp));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
 
@@ -1386,12 +1852,11 @@ export function useCameraNodeController(options?: {
           };
         });
 
-        const answerPayload = JSON.stringify({
-          k: 'cc_direct_answer',
+        const answerPayload = await encodeDirectAnswerToken({
           roomId,
           accessKey,
           name: policyRef.current.cameraName,
-          sdp: pc.localDescription,
+          sdp: pc.localDescription || answer,
         });
         return {ok: true, answerPayload};
       } catch (err) {
@@ -1471,7 +1936,8 @@ export function useCameraNodeController(options?: {
             postTimerDeadlineRef.current = null;
             curPostRemaining = null;
             setPostMotionRemainingSec(null);
-            if (!manualLockRef.current && pipe.getActiveRecordingTrigger() === 'motion') {
+            const activeTrig = pipe.getActiveRecordingTrigger();
+            if (!manualLockRef.current && (activeTrig === 'motion' || activeTrig === 'sound')) {
               await pipe.finalizeActiveRecording();
               setIsRecording(false);
               setRecordingDurationSec(0);
@@ -1520,15 +1986,35 @@ export function useCameraNodeController(options?: {
             ? 'waiting_peer'
             : linkPhaseRef.current;
 
+      const resolvedLifecycle: CameraLifecycleState =
+        curHw === 'screen_off_native'
+          ? 'screen_off_native'
+          : curHw === 'paused_contention' || curHw === 'recovering'
+            ? 'recovering'
+            : curHw === 'starting'
+              ? 'starting'
+              : curHw === 'stopped'
+                ? 'off'
+                : pipe?.isRecordingActive()
+                  ? 'recording'
+                  : activeMonitors.length > 0
+                    ? 'streaming'
+                    : armedNow
+                      ? 'standby_armed'
+                      : 'standby_disarmed';
+
       const nextHealth: CameraHealthTelemetry = {
         cameraId: roomId,
         cameraName: p.cameraName,
         policyVersion: p.policyVersion,
         updatedBy: p.updatedBy,
+        lifecycleState: resolvedLifecycle,
         runtime: getRuntimeLabel(),
         foregroundServiceActive: fgActiveRef.current,
+        batteryUnrestricted: batteryUnrestrictedRef.current,
         hardwareStatus: curHw,
         contentionNotice: curNotice,
+        privacyModeActive: Boolean(p.privacyMode),
         batteryPct: bat.batteryPct,
         isCharging: bat.isCharging,
         storageUsedMB: vaultSnap.usedMB,
@@ -1561,18 +2047,23 @@ export function useCameraNodeController(options?: {
         recordingReason:
           pipe?.getActiveRecordingTrigger() === 'motion'
             ? 'motion'
-            : pipe?.getActiveRecordingTrigger() === 'manual'
-              ? 'manual'
-              : pipe?.getActiveRecordingTrigger() === 'theft'
-                ? 'theft'
-                : pipe?.getActiveRecordingTrigger() === 'continuous'
-                  ? 'continuous'
-                  : 'none',
+            : pipe?.getActiveRecordingTrigger() === 'sound'
+              ? 'sound'
+              : pipe?.getActiveRecordingTrigger() === 'manual'
+                ? 'manual'
+                : pipe?.getActiveRecordingTrigger() === 'theft'
+                  ? 'theft'
+                  : pipe?.getActiveRecordingTrigger() === 'continuous'
+                    ? 'continuous'
+                    : 'none',
         recordingDurationSec: curRecDuration,
         manualRecordLock: manualLockRef.current,
         postMotionRemainingSec: curPostRemaining,
-        motionDetected: curMotion,
-        motionScore: armedNow ? motionScoreRef.current : 0,
+        motionDetected: p.privacyMode ? false : curMotion,
+        motionScore: armedNow && !p.privacyMode ? motionScoreRef.current : 0,
+        soundDetected: armedNow && !p.privacyMode ? soundDetectedRef.current : false,
+        soundLevel: armedNow && !p.privacyMode ? soundLevelRef.current : 0,
+        tamperDetected: armedNow && !p.privacyMode ? tamperDetectedRef.current : false,
         activeTalkHolder: talkHolderRef.current,
         timestamp: Date.now(),
       };
@@ -1644,6 +2135,9 @@ export function useCameraNodeController(options?: {
     recordingDurationSec,
     postMotionRemainingSec,
     motionDetected,
+    soundDetected,
+    tamperDetected,
+    securityEvents,
     activeTalkHolder,
     startCamera,
     stopCamera,
@@ -1706,6 +2200,18 @@ export function useCameraNodeController(options?: {
     },
     reconnectRelay: () => {
       if (activeRef.current) void setupSignalingAndPeers();
+    },
+    batteryUnrestricted,
+    requestBatteryExemption: async () => {
+      const ok = await requestNativeBatteryExemption();
+      if (ok) {
+        window.setTimeout(async () => {
+          const unrestricted = await checkNativeBatteryUnrestricted();
+          batteryUnrestrictedRef.current = unrestricted;
+          setBatteryUnrestricted(unrestricted);
+        }, 1200);
+      }
+      return ok;
     },
   };
 }

@@ -30,6 +30,7 @@ export function pickSupportedVideoMimeType(): string {
     'video/webm;codecs=vp8,opus',
     'video/webm;codecs=h264,opus',
     'video/webm',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
     'video/mp4',
   ];
   for (const m of candidates) {
@@ -39,7 +40,37 @@ export function pickSupportedVideoMimeType(): string {
       }
     } catch {}
   }
-  return 'video/webm';
+  return '';
+}
+
+export function canBrowserPlayVideoMime(mimeType: string): boolean {
+  if (!mimeType || typeof document === 'undefined') return true;
+  if (mimeType.startsWith('image/')) return true;
+  try {
+    const v = document.createElement('video');
+    const base = mimeType.split(';')[0].trim();
+    const res = v.canPlayType(mimeType) || v.canPlayType(base);
+    return res === 'probably' || res === 'maybe';
+  } catch {
+    return true;
+  }
+}
+
+export function createCompatMediaRecorder(
+  stream: MediaStream,
+  preferredMimeType: string
+): { recorder: MediaRecorder; effectiveMime: string } {
+  if (preferredMimeType) {
+    try {
+      const rec = new MediaRecorder(stream, { mimeType: preferredMimeType });
+      return { recorder: rec, effectiveMime: rec.mimeType || preferredMimeType };
+    } catch {}
+  }
+  const rec = new MediaRecorder(stream);
+  return {
+    recorder: rec,
+    effectiveMime: rec.mimeType || preferredMimeType || 'video/mp4',
+  };
 }
 
 export function isScheduleWindowActive(p: CameraPolicy): boolean {
@@ -67,12 +98,15 @@ export interface MediaPipelineCallbacks {
   onRecordingStateChange?: (recording: boolean) => void;
   onMotionDetected: () => void;
   onMotionLevel?: (scorePct: number) => void;
+  onSoundDetected?: (levelPct: number) => void;
+  onSoundLevel?: (levelPct: number) => void;
+  onTamperDetected?: () => void;
   onClipFinalized: (payload: {
     blob: Blob;
     mimeType: string;
     durationSec: number;
     thumbnailDataUrl?: string;
-    trigger: 'motion' | 'manual' | 'continuous' | 'schedule_boundary' | 'theft';
+    trigger: 'motion' | 'sound' | 'manual' | 'continuous' | 'schedule_boundary' | 'theft';
     locked: boolean;
     note: string;
   }) => void;
@@ -104,6 +138,8 @@ export class CameraMediaPipeline {
   private audioCtx: AudioContext | null = null;
   private audioDest: MediaStreamAudioDestinationNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private soundAnalyser: AnalyserNode | null = null;
+  private soundFreqBuf: Uint8Array<ArrayBuffer> | null = null;
   private silentOsc: OscillatorNode | null = null;
   private acquiring = false;
   private contentionAttempts = 0;
@@ -115,6 +151,9 @@ export class CameraMediaPipeline {
   private currentStatus: CameraHardwareStatus = 'stopped';
   private exposureCooldownUntil = 0;
   private lastMotionEmitAt = 0;
+  private lastSoundEmitAt = 0;
+  private lastTamperEmitAt = 0;
+  private darkTamperStreak = 0;
   private isLowLightScene = false;
   private lastLumaCheckAt = 0;
   private compositorTickCount = 0;
@@ -131,6 +170,7 @@ export class CameraMediaPipeline {
   private activeChunks: Blob[] = [];
   private activeTrigger:
     | 'motion'
+    | 'sound'
     | 'manual'
     | 'continuous'
     | 'schedule_boundary'
@@ -187,6 +227,35 @@ export class CameraMediaPipeline {
     }
   };
 
+  public async suspendForNativeScreenOff(): Promise<void> {
+    if (!this.desiredActive || this.currentStatus === 'screen_off_native') return;
+    this.stopCompositorLoop();
+    this.stopStandbyLoop();
+    await this.finalizeActiveRecording('schedule_boundary', 'Saved before screen lock');
+    this.stopPreRing();
+    this.syncAudioMixer(null);
+    if (this.rawStream) {
+      this.rawStream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      this.rawStream = null;
+    }
+    if (this.hiddenVideo) {
+      this.hiddenVideo.srcObject = null;
+    }
+    this.setStatus('screen_off_native', 'Screen locked — native background service active.');
+    this.drawStandbyFrame('NATIVE SCREEN-OFF GUARDIAN ACTIVE');
+  }
+
+  public async resumeFromNativeScreenOff(): Promise<void> {
+    if (!this.desiredActive) return;
+    if (this.currentStatus === 'screen_off_native' || !this.rawStream) {
+      this.contentionAttempts = 0;
+      await this.acquireHardwareStream();
+    }
+  }
+
   public setPowerContext(next: {
     monitorsConnected?: number;
     uiPreviewVisible?: boolean;
@@ -241,7 +310,7 @@ export class CameraMediaPipeline {
   }
 
   public syncPreRingState(): void {
-    if (!this.desiredActive || this.currentStatus !== 'streaming') {
+    if (!this.desiredActive || this.currentStatus !== 'streaming' || this.policy.privacyMode) {
       this.stopPreRing();
       return;
     }
@@ -263,6 +332,7 @@ export class CameraMediaPipeline {
     const lensChanged = next.lens !== this.policy.lens;
     const qualityChanged = next.quality !== this.policy.quality;
     const micChanged = next.micEnabled !== this.policy.micEnabled;
+    const privacyChanged = next.privacyMode !== this.policy.privacyMode;
     const orientationChanged = next.orientation !== this.policy.orientation;
     const lowLightChanged = next.nightBoost !== this.policy.nightBoost;
     const preMotionChanged = next.preMotionSec !== this.policy.preMotionSec;
@@ -272,8 +342,9 @@ export class CameraMediaPipeline {
       this.isLowLightScene = false;
     }
 
-    if (lowLightChanged || orientationChanged) {
+    if (lowLightChanged || orientationChanged || privacyChanged) {
       this.triggerExposureCooldown(1000);
+      this.darkTamperStreak = 0;
     }
 
     if (orientationChanged && this.hiddenVideo) {
@@ -291,10 +362,21 @@ export class CameraMediaPipeline {
       );
     }
 
+    if (privacyChanged && this.rawStream) {
+      if (next.privacyMode) {
+        this.syncAudioMixer(null);
+        this.callbacks.onMotionLevel?.(0);
+        this.callbacks.onSoundLevel?.(0);
+      } else if (next.micEnabled) {
+        this.syncAudioMixer(this.rawStream);
+      }
+    }
+
     if (this.desiredActive && (lensChanged || qualityChanged || micChanged)) {
       if (micChanged && !lensChanged && !qualityChanged && this.rawStream) {
         if (!next.micEnabled) {
           this.syncAudioMixer(null);
+          this.callbacks.onSoundLevel?.(0);
           this.rawStream.getAudioTracks().forEach((t) => {
             t.enabled = false;
           });
@@ -303,13 +385,13 @@ export class CameraMediaPipeline {
         const existingAudio = this.rawStream.getAudioTracks().find((t) => t.readyState === 'live');
         if (existingAudio) {
           existingAudio.enabled = true;
-          this.syncAudioMixer(this.rawStream);
+          if (!next.privacyMode) this.syncAudioMixer(this.rawStream);
           return;
         }
       }
       void this.acquireHardwareStream();
     } else if (this.desiredActive) {
-      if (preMotionChanged && !this.isRecordingActive()) {
+      if ((preMotionChanged || privacyChanged) && !this.isRecordingActive()) {
         this.stopPreRing();
       }
       this.syncPreRingState();
@@ -409,7 +491,16 @@ export class CameraMediaPipeline {
     if (this.compositedStream) return this.compositedStream;
 
     const res = getResolutionForQuality(this.policy.quality);
-    const stream = this.compositorCanvas.captureStream(res.fps);
+    const canvasAny = this.compositorCanvas as HTMLCanvasElement & {
+      captureStream?: (fps?: number) => MediaStream;
+      mozCaptureStream?: (fps?: number) => MediaStream;
+    };
+    const stream =
+      typeof canvasAny.captureStream === 'function'
+        ? canvasAny.captureStream(res.fps)
+        : typeof canvasAny.mozCaptureStream === 'function'
+          ? canvasAny.mozCaptureStream(res.fps)
+          : new MediaStream();
 
     try {
       const Ctx =
@@ -442,7 +533,20 @@ export class CameraMediaPipeline {
       } catch {}
       this.micSource = null;
     }
-    if (!streamWithMic || !this.audioCtx || !this.audioDest || !this.policy.micEnabled) {
+    if (this.soundAnalyser) {
+      try {
+        this.soundAnalyser.disconnect();
+      } catch {}
+      this.soundAnalyser = null;
+      this.soundFreqBuf = null;
+    }
+    if (
+      !streamWithMic ||
+      !this.audioCtx ||
+      !this.audioDest ||
+      !this.policy.micEnabled ||
+      this.policy.privacyMode
+    ) {
       return;
     }
     const audioTracks = streamWithMic.getAudioTracks().filter((t) => t.readyState === 'live');
@@ -453,6 +557,11 @@ export class CameraMediaPipeline {
       }
       const micOnly = new MediaStream(audioTracks);
       this.micSource = this.audioCtx.createMediaStreamSource(micOnly);
+      this.soundAnalyser = this.audioCtx.createAnalyser();
+      this.soundAnalyser.fftSize = 256;
+      this.soundAnalyser.smoothingTimeConstant = 0.45;
+      this.soundFreqBuf = new Uint8Array(this.soundAnalyser.frequencyBinCount);
+      this.micSource.connect(this.soundAnalyser);
       this.micSource.connect(this.audioDest);
     } catch {}
   }
@@ -461,6 +570,11 @@ export class CameraMediaPipeline {
     res: { width: number; height: number; fps: number },
     wantAudio: boolean
   ): Promise<MediaStream> {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw new Error(
+        'Camera API unavailable here. Open this page over HTTPS (or localhost) to access camera hardware.'
+      );
+    }
     const attempts: MediaStreamConstraints[] = [
       {
         video: {
@@ -653,7 +767,71 @@ export class CameraMediaPipeline {
     }
   }
 
+  private renderPrivacyFrame(): void {
+    const ctx = this.compositorCtx || this.compositorCanvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    const w = this.compositorCanvas.width;
+    const h = this.compositorCanvas.height;
+    ctx.fillStyle = '#07090d';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(18, 18, w - 36, h - 36);
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PRIVACY SHUTTER ACTIVE', w / 2, h / 2 - 12);
+    ctx.font = '500 14px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillText('Video & Audio Detection Paused · Encrypted Link Ready', w / 2, h / 2 + 18);
+    ctx.fillStyle = '#52525b';
+    ctx.fillText(new Date().toLocaleTimeString(), w / 2, h / 2 + 44);
+  }
+
+  private sampleSoundSpike(now: number, armed: boolean): void {
+    if (!this.soundAnalyser || !this.soundFreqBuf || !this.policy.micEnabled || this.policy.privacyMode) {
+      this.callbacks.onSoundLevel?.(0);
+      return;
+    }
+    this.soundAnalyser.getByteFrequencyData(this.soundFreqBuf);
+    let sum = 0;
+    for (let i = 0; i < this.soundFreqBuf.length; i++) {
+      sum += this.soundFreqBuf[i];
+    }
+    const avg = sum / Math.max(1, this.soundFreqBuf.length);
+    const levelPct = Math.min(100, Math.round((avg / 115) * 100));
+    this.callbacks.onSoundLevel?.(levelPct);
+
+    if (!armed || !this.policy.audioDetectionEnabled) return;
+    const triggerThreshold =
+      this.policy.motionSensitivity === 'high'
+        ? 28
+        : this.policy.motionSensitivity === 'low'
+          ? 64
+          : 44;
+
+    if (levelPct >= triggerThreshold && now - this.lastSoundEmitAt >= 2500) {
+      this.lastSoundEmitAt = now;
+      this.callbacks.onSoundDetected?.(levelPct);
+    }
+  }
+
   private renderOneCompositorFrame(lumaIntervalMs: number, motionEveryTicks: number): void {
+    const now = Date.now();
+    const armed = isScheduleWindowActive(this.policy);
+
+    if (this.policy.privacyMode) {
+      this.previousFrameData = null;
+      this.darkTamperStreak = 0;
+      this.callbacks.onMotionLevel?.(0);
+      this.callbacks.onSoundLevel?.(0);
+      if (this.compositorTickCount % Math.max(1, motionEveryTicks) === 0) {
+        this.renderPrivacyFrame();
+      }
+      this.compositorTickCount += 1;
+      return;
+    }
+
     if (!this.hiddenVideo) return;
     if (this.hiddenVideo.paused && this.rawStream) {
       void this.hiddenVideo.play().catch(() => {});
@@ -666,6 +844,7 @@ export class CameraMediaPipeline {
     const ch = this.compositorCanvas.height;
     const useNightBoost = this.policy.nightBoost === 'auto' && this.isLowLightScene;
 
+    ctx.clearRect(0, 0, cw, ch);
     ctx.save();
     ctx.translate(cw / 2, ch / 2);
     ctx.rotate((this.policy.orientation * Math.PI) / 180);
@@ -695,12 +874,16 @@ export class CameraMediaPipeline {
     }
 
     this.compositorTickCount += 1;
-    const now = Date.now();
-    const armed = isScheduleWindowActive(this.policy);
+    if (this.compositorTickCount % 2 === 0) {
+      this.sampleSoundSpike(now, armed);
+    }
+
     const shouldCheckMotion =
       this.currentStatus === 'streaming' &&
       armed &&
-      (this.policy.eventMotionEnabled || this.policy.notifyMonitorOnMotion) &&
+      (this.policy.eventMotionEnabled ||
+        this.policy.notifyMonitorOnMotion ||
+        this.policy.tamperDetectEnabled) &&
       now > this.exposureCooldownUntil &&
       this.compositorTickCount % motionEveryTicks === 0;
 
@@ -708,6 +891,7 @@ export class CameraMediaPipeline {
       this.runMotionCheck(now);
     } else if (!armed) {
       this.previousFrameData = null;
+      this.darkTamperStreak = 0;
       this.callbacks.onMotionLevel?.(0);
       if (this.policy.nightBoost === 'auto' && now - this.lastLumaCheckAt >= lumaIntervalMs) {
         this.sampleSceneLuminance(now);
@@ -805,6 +989,9 @@ export class CameraMediaPipeline {
 
     let checkedPixels = 0;
     let changedPixels = 0;
+    let totalLumSum = 0;
+    let minLum = 255;
+    let maxLum = 0;
 
     for (let y = 0; y < mh; y += 2) {
       const ny = y / mh;
@@ -819,6 +1006,9 @@ export class CameraMediaPipeline {
         checkedPixels += 1;
         const idx = (y * mw + x) * 4;
         const lumA = (frame[idx] + frame[idx + 1] + frame[idx + 2]) / 3;
+        totalLumSum += lumA;
+        if (lumA < minLum) minLum = lumA;
+        if (lumA > maxLum) maxLum = lumA;
         const lumB =
           (this.previousFrameData[idx] +
             this.previousFrameData[idx + 1] +
@@ -835,7 +1025,27 @@ export class CameraMediaPipeline {
     const energyPct = Math.min(100, Math.round((ratio / triggerPct) * 50));
     this.callbacks.onMotionLevel?.(energyPct);
 
-    if (checkedPixels > 0 && ratio >= triggerPct && now - this.lastMotionEmitAt >= 800) {
+    // Lens-Cover / Blind Obstruction Tamper Detection
+    if (this.policy.tamperDetectEnabled && checkedPixels > 0) {
+      const avgFrameLum = totalLumSum / checkedPixels;
+      const lumaSpread = maxLum - minLum;
+      if (avgFrameLum < 7.5 && lumaSpread < 10) {
+        this.darkTamperStreak += 1;
+        if (this.darkTamperStreak >= 4 && now - this.lastTamperEmitAt >= 12_000) {
+          this.lastTamperEmitAt = now;
+          this.callbacks.onTamperDetected?.();
+        }
+      } else {
+        this.darkTamperStreak = 0;
+      }
+    }
+
+    if (
+      (this.policy.eventMotionEnabled || this.policy.notifyMonitorOnMotion) &&
+      checkedPixels > 0 &&
+      ratio >= triggerPct &&
+      now - this.lastMotionEmitAt >= 800
+    ) {
       this.lastMotionEmitAt = now;
       this.callbacks.onMotionDetected();
     }
@@ -844,9 +1054,11 @@ export class CameraMediaPipeline {
   private startPreRing(): void {
     this.stopPreRing();
     if (!this.compositedStream || this.policy.preMotionSec === 0) return;
+    // Slice-based EBML header + cluster pruning is WebM-safe only; skip on MP4 browsers (e.g. Safari/iOS)
+    if (!this.mimeType || !this.mimeType.includes('webm')) return;
     if (!isScheduleWindowActive(this.policy) || this.policy.recordingStrategy !== 'event') return;
     try {
-      const rec = new MediaRecorder(this.compositedStream, { mimeType: this.mimeType });
+      const { recorder: rec } = createCompatMediaRecorder(this.compositedStream, this.mimeType);
       rec.ondataavailable = (ev) => {
         if (!ev.data || ev.data.size === 0) return;
         const now = Date.now();
@@ -889,7 +1101,7 @@ export class CameraMediaPipeline {
   }
 
   public startRecording(
-    trigger: 'motion' | 'manual' | 'continuous' | 'theft',
+    trigger: 'motion' | 'sound' | 'manual' | 'continuous' | 'theft',
     locked = false
   ): boolean {
     if (!this.compositedStream) return false;
@@ -909,14 +1121,18 @@ export class CameraMediaPipeline {
 
       // Snapshot pre-motion buffer with intact EBML header, then stop redundant pre-ring encoder during clip!
       const preChunks: Blob[] = [];
-      if (trigger === 'motion' && this.ringInitChunk) {
+      if ((trigger === 'motion' || trigger === 'sound') && this.ringInitChunk) {
         preChunks.push(this.ringInitChunk);
         for (const c of this.ringChunks) preChunks.push(c.blob);
       }
       this.activeChunks = preChunks;
       this.stopPreRing();
 
-      const rec = new MediaRecorder(this.compositedStream, { mimeType: this.mimeType });
+      const { recorder: rec, effectiveMime } = createCompatMediaRecorder(
+        this.compositedStream,
+        this.mimeType
+      );
+      this.mimeType = effectiveMime;
       rec.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           this.activeChunks.push(ev.data);
@@ -986,11 +1202,13 @@ export class CameraMediaPipeline {
           note ||
           (trigger === 'theft'
             ? 'Locked Anti-Theft evidence'
-            : trigger === 'motion'
-              ? `Event motion (${this.policy.preMotionSec}s pre-buffer)`
-              : trigger === 'continuous'
-                ? 'Rolling segment'
-                : 'Manual recording'),
+            : trigger === 'sound'
+              ? 'Sound spike triggered recording'
+              : trigger === 'motion'
+                ? `Event motion (${this.policy.preMotionSec}s pre-buffer)`
+                : trigger === 'continuous'
+                  ? 'Rolling segment'
+                  : 'Manual recording'),
       });
     }
 

@@ -39,6 +39,36 @@ function safeSend(ws: WebSocket | null | undefined, payload: unknown): void {
   }
 }
 
+function removeClientFromRoom(clientInfo: PeerClient, ws: WebSocket): void {
+  const room = rooms.get(clientInfo.roomId);
+  if (!room) return;
+
+  if (clientInfo.role === 'camera') {
+    if (room.camera?.ws === ws) {
+      room.camera = null;
+      for (const ctrl of room.controllers.values()) {
+        safeSend(ctrl.ws, {
+          type: 'peer-left',
+          role: 'camera',
+          clientId: clientInfo.clientId,
+        });
+      }
+    }
+  } else {
+    if (room.controllers.delete(clientInfo.clientId) && room.camera) {
+      safeSend(room.camera.ws, {
+        type: 'peer-left',
+        role: 'controller',
+        clientId: clientInfo.clientId,
+      });
+    }
+  }
+
+  if (!room.camera && room.controllers.size === 0) {
+    rooms.delete(clientInfo.roomId);
+  }
+}
+
 function isDisallowedWebhookHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (
@@ -174,7 +204,7 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // Zero-knowledge WebSocket signaling relay (blindly forwards opaque E2EE envelopes & peer presence)
+  // Zero-knowledge WebSocket signaling relay (opaque E2EE envelopes + instant peer lifecycle)
   const wss = new WebSocketServer({server, path: '/ws', perMessageDeflate: false});
 
   const heartbeatInterval = setInterval(() => {
@@ -189,7 +219,7 @@ async function startServer() {
         ext.ping();
       } catch {}
     });
-  }, 20000);
+  }, 15000);
 
   wss.on('close', () => {
     clearInterval(heartbeatInterval);
@@ -221,21 +251,22 @@ async function startServer() {
         return;
       }
 
+      if (msg.type === 'leave') {
+        if (clientInfo) {
+          removeClientFromRoom(clientInfo, ws);
+          clientInfo = null;
+        }
+        return;
+      }
+
       if (msg.type === 'join' && typeof msg.roomId === 'string') {
         const roomId = msg.roomId.trim();
         const role = msg.role === 'camera' ? 'camera' : 'controller';
         if (!roomId) return;
 
-        // Clean up previous room membership if re-joining
         if (clientInfo) {
-          const prevRoom = rooms.get(clientInfo.roomId);
-          if (prevRoom) {
-            if (clientInfo.role === 'camera' && prevRoom.camera?.ws === ws) {
-              prevRoom.camera = null;
-            } else {
-              prevRoom.controllers.delete(clientInfo.clientId);
-            }
-          }
+          removeClientFromRoom(clientInfo, ws);
+          clientInfo = null;
         }
 
         clientInfo = {ws, clientId: assignedId, roomId, role};
@@ -294,34 +325,8 @@ async function startServer() {
 
     ws.on('close', () => {
       if (!clientInfo) return;
-      const room = rooms.get(clientInfo.roomId);
-      if (!room) return;
-
-      if (clientInfo.role === 'camera') {
-        if (room.camera?.ws === ws) {
-          room.camera = null;
-          for (const ctrl of room.controllers.values()) {
-            safeSend(ctrl.ws, {
-              type: 'peer-left',
-              role: 'camera',
-              clientId: clientInfo.clientId,
-            });
-          }
-        }
-      } else {
-        room.controllers.delete(clientInfo.clientId);
-        if (room.camera) {
-          safeSend(room.camera.ws, {
-            type: 'peer-left',
-            role: 'controller',
-            clientId: clientInfo.clientId,
-          });
-        }
-      }
-
-      if (!room.camera && room.controllers.size === 0) {
-        rooms.delete(clientInfo.roomId);
-      }
+      removeClientFromRoom(clientInfo, ws);
+      clientInfo = null;
     });
   });
 

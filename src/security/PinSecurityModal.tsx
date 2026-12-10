@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {Delete, Lock, ShieldCheck} from 'lucide-react';
 import {configureSecurityPin, isPinConfigured, verifySecurityPin} from '../core/vaultDb';
 
@@ -8,6 +8,9 @@ interface PinSecurityModalProps {
   onSuccess: () => void;
   onClose: () => void;
 }
+
+const MAX_PIN_ATTEMPTS = 5;
+const COOLDOWN_SEC = 15;
 
 export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
   isOpen,
@@ -21,6 +24,8 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
   const [draftPin, setDraftPin] = useState('');
   const [error, setError] = useState('');
   const [shake, setShake] = useState(false);
+  const [failedCount, setFailedCount] = useState(0);
+  const [lockoutSec, setLockoutSec] = useState(0);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -29,14 +34,14 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
     setPin('');
     setDraftPin('');
     setError('');
-    if (!isCfg) {
-      setStep('new');
-    } else if (mode === 'change') {
-      setStep('enter');
-    } else {
-      setStep('enter');
-    }
+    setStep(!isCfg ? 'new' : 'enter');
   }, [isOpen, mode]);
+
+  useEffect(() => {
+    if (lockoutSec <= 0) return;
+    const t = window.setTimeout(() => setLockoutSec((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [lockoutSec]);
 
   const triggerShake = (msg: string) => {
     setError(msg);
@@ -45,55 +50,91 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
     window.setTimeout(() => setShake(false), 380);
   };
 
-  const handleComplete = async (digits: string) => {
-    if (step === 'enter') {
-      const ok = await verifySecurityPin(digits);
-      if (!ok) {
-        triggerShake('Incorrect PIN. Try again.');
+  const handleComplete = useCallback(
+    async (digits: string) => {
+      if (step === 'enter') {
+        const ok = await verifySecurityPin(digits);
+        if (!ok) {
+          const nextFails = failedCount + 1;
+          setFailedCount(nextFails);
+          if (nextFails >= MAX_PIN_ATTEMPTS) {
+            setLockoutSec(COOLDOWN_SEC);
+            setFailedCount(0);
+            triggerShake(`Too many attempts. Wait ${COOLDOWN_SEC}s before retrying.`);
+          } else {
+            triggerShake('Incorrect PIN. Try again.');
+          }
+          return;
+        }
+        setFailedCount(0);
+        if (mode === 'change') {
+          setPin('');
+          setStep('new');
+          setError('');
+          return;
+        }
+        onSuccess();
         return;
       }
-      if (mode === 'change') {
+
+      if (step === 'new') {
+        setDraftPin(digits);
         setPin('');
-        setStep('new');
+        setStep('confirm');
         setError('');
         return;
       }
-      onSuccess();
-      return;
-    }
 
-    if (step === 'new') {
-      setDraftPin(digits);
-      setPin('');
-      setStep('confirm');
+      if (step === 'confirm') {
+        if (digits !== draftPin) {
+          triggerShake('PINs did not match. Enter new PIN again.');
+          setStep('new');
+          setDraftPin('');
+          return;
+        }
+        await configureSecurityPin(digits);
+        setConfigured(true);
+        setFailedCount(0);
+        onSuccess();
+      }
+    },
+    [draftPin, failedCount, mode, onSuccess, step]
+  );
+
+  const pushDigit = useCallback(
+    (d: string) => {
+      if (lockoutSec > 0 || pin.length >= 4) return;
+      const next = pin + d;
+      setPin(next);
       setError('');
-      return;
-    }
+      if (next.length === 4) {
+        void handleComplete(next);
+      }
+    },
+    [handleComplete, lockoutSec, pin]
+  );
 
-    if (step === 'confirm') {
-      if (digits !== draftPin) {
-        triggerShake('PINs did not match. Enter new PIN again.');
-        setStep('new');
-        setDraftPin('');
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
         return;
       }
-      await configureSecurityPin(digits);
-      setConfigured(true);
-      onSuccess();
-    }
-  };
-
-  const pushDigit = (d: string) => {
-    if (pin.length >= 6) return;
-    const next = pin + d;
-    setPin(next);
-    setError('');
-    if (next.length === 4 && (step === 'enter' || !configured || mode === 'change')) {
-      // Allow 4-digit quick unlock OR click Confirm for 6 digits; wait: standardize 4-digit fast PIN or 4-6 digit
-      // Let's auto-submit on 4 digits to feel instant & reliable!
-      void handleComplete(next);
-    }
-  };
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        setPin((p) => p.slice(0, -1));
+        return;
+      }
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        pushDigit(e.key);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose, pushDigit]);
 
   if (!isOpen) return null;
 
@@ -116,7 +157,12 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
       : 'Enter PIN to access Camera & Monitor controls.';
 
   return (
-    <div className="fixed inset-0 z-50 sec-cmd flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+    <div
+      className="fixed inset-0 z-50 sec-cmd flex items-center justify-center p-4 bg-black/85 backdrop-blur-md"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         className={`w-full max-w-sm rounded-2xl sc-card p-6 relative ${shake ? 'animate-pin-shake' : ''}`}
       >
@@ -146,7 +192,13 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
         </div>
 
         <div className="min-h-5 text-center mb-4">
-          {error && <span className="text-xs font-medium text-rose-400">{error}</span>}
+          {lockoutSec > 0 ? (
+            <span className="text-xs font-semibold text-rose-400 tabular-nums">
+              Cooldown active: retry in {lockoutSec}s
+            </span>
+          ) : (
+            error && <span className="text-xs font-medium text-rose-400">{error}</span>
+          )}
         </div>
 
         {/* Numeric Pad */}
@@ -155,8 +207,9 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
             <button
               key={digit}
               type="button"
+              disabled={lockoutSec > 0}
               onClick={() => pushDigit(digit)}
-              className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 text-xl font-semibold text-zinc-100 sc-mono transition-all"
+              className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 disabled:opacity-45 text-xl font-semibold text-zinc-100 sc-mono transition-all"
             >
               {digit}
             </button>
@@ -164,21 +217,23 @@ export const PinSecurityModal: React.FC<PinSecurityModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="h-14 rounded-xl sc-well text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
+            className="h-14 rounded-xl sc-well text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors whitespace-nowrap"
           >
-            Back to Clock
+            Back
           </button>
           <button
             type="button"
+            disabled={lockoutSec > 0}
             onClick={() => pushDigit('0')}
-            className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 text-xl font-semibold text-zinc-100 sc-mono transition-all"
+            className="h-14 rounded-xl sc-panel hover:border-amber-500/45 active:scale-95 disabled:opacity-45 text-xl font-semibold text-zinc-100 sc-mono transition-all"
           >
             0
           </button>
           <button
             type="button"
+            disabled={lockoutSec > 0}
             onClick={() => setPin((p) => p.slice(0, -1))}
-            className="h-14 rounded-xl sc-well flex items-center justify-center text-zinc-300 hover:text-white active:scale-95 transition-all"
+            className="h-14 rounded-xl sc-well flex items-center justify-center text-zinc-300 hover:text-white active:scale-95 disabled:opacity-45 transition-all"
             aria-label="Backspace"
           >
             <Delete className="w-5 h-5" />

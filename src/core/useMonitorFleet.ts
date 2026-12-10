@@ -7,12 +7,17 @@ import {
   ConnectionTransport,
   MonitorCommandPayload,
   PairedCameraPeer,
+  SecurityEventEntry,
   VaultMediaItem,
 } from './types';
-import {pickSupportedVideoMimeType} from './mediaPipeline';
+import {
+  createCompatMediaRecorder,
+  pickSupportedVideoMimeType,
+} from './mediaPipeline';
 import {
   getOrCreateDeviceInfo,
   getPairedCameras,
+  listVaultItems,
   removePairedCamera,
   saveVaultItem,
   upsertPairedCamera,
@@ -24,9 +29,10 @@ import {
   RoomCryptoContext,
 } from '../services/cryptoTrust';
 import {captureThumbnailFromStream} from '../services/rectTransform';
-import {playDeterrentAlert, playMotionBeep, playShutterSound} from '../services/sound';
+import {playDeterrentAlert, playMotionBeep, playPttCue, playShutterSound} from '../services/sound';
 import {sendSystemNotification} from './platform';
 import {getAsyncProductionRtcConfig, getProductionRtcConfig, resolveRelayWsUrl} from './relayConfig';
+import {decodePairingToken, encodeDirectOfferToken} from './pairingCodec';
 
 export interface MonitorCameraSlot {
   roomId: string;
@@ -49,12 +55,15 @@ export interface MonitorCameraSlot {
   isMonitorRecording: boolean;
   monitorRecDurationSec: number;
   isTalking: boolean;
+  talkLocked: boolean;
+  localTalkLevel: number;
   talkDeniedReason: string | null;
   lastMotionAt: number | null;
   lastTheftAt: number | null;
   lastSnapshotDataUrl: string | null;
   remoteVaultItems: Array<Omit<VaultMediaItem, 'blob'>>;
   remoteTransfers: Record<string, {progress: number; loading: boolean}>;
+  eventLog: SecurityEventEntry[];
   lastUpdatedAt: number;
 }
 
@@ -72,6 +81,10 @@ interface InternalSlotConn {
   monitorRecStartedAt: number;
   talkStream: MediaStream | null;
   talkSender: RTCRtpSender | null;
+  talkPendingAbort: boolean;
+  talkKeepaliveTimer: number | null;
+  talkMeterCtx: AudioContext | null;
+  talkMeterTimer: number | null;
   reconnectTimer: number | null;
   wsReconnectTimer: number | null;
   heartbeatTimer: number | null;
@@ -87,7 +100,7 @@ export interface FleetAlertBanner {
   id: string;
   roomId: string;
   cameraName: string;
-  kind: 'motion' | 'theft' | 'contention';
+  kind: 'motion' | 'sound' | 'tamper' | 'theft' | 'contention';
   message: string;
   timestamp: number;
 }
@@ -114,12 +127,15 @@ function makeInitialSlot(peer: PairedCameraPeer): MonitorCameraSlot {
     isMonitorRecording: false,
     monitorRecDurationSec: 0,
     isTalking: false,
+    talkLocked: false,
+    localTalkLevel: 0,
     talkDeniedReason: null,
     lastMotionAt: null,
     lastTheftAt: null,
     lastSnapshotDataUrl: null,
     remoteVaultItems: [],
     remoteTransfers: {},
+    eventLog: [],
     lastUpdatedAt: Date.now(),
   };
 }
@@ -147,14 +163,33 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       string,
       {
         roomId: string;
-        chunks: string[];
+        byteChunks: Array<Uint8Array<ArrayBuffer> | null>;
         received: number;
         totalChunks: number;
+        cancelled: boolean;
+        inactivityTimer: number | null;
         meta: NonNullable<CameraProtocolMessage['vaultTransfer']>;
         resolve?: (item: VaultMediaItem | null) => void;
       }
     >
   >(new Map());
+  const autoSyncQueueRef = useRef<Set<string>>(new Set());
+  const [autoSyncProtected, setAutoSyncProtectedState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('chronocam_v2_auto_sync_protected') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const autoSyncProtectedRef = useRef(autoSyncProtected);
+  autoSyncProtectedRef.current = autoSyncProtected;
+  const setAutoSyncProtected = useCallback((next: boolean) => {
+    setAutoSyncProtectedState(next);
+    autoSyncProtectedRef.current = next;
+    try {
+      localStorage.setItem('chronocam_v2_auto_sync_protected', next ? 'true' : 'false');
+    } catch {}
+  }, []);
   const slotsRef = useRef(slotsMap);
   slotsRef.current = slotsMap;
   const onVaultSavedRef = useRef(options?.onVaultSaved);
@@ -178,7 +213,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     (
       roomId: string,
       cameraName: string,
-      kind: 'motion' | 'theft' | 'contention',
+      kind: 'motion' | 'sound' | 'tamper' | 'theft' | 'contention',
       message: string
     ) => {
       const banner: FleetAlertBanner = {
@@ -190,9 +225,9 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         timestamp: Date.now(),
       };
       setAlerts((prev) => [banner, ...prev].slice(0, 12));
-      if (kind === 'theft') {
+      if (kind === 'theft' || kind === 'tamper') {
         playDeterrentAlert();
-      } else if (kind === 'motion') {
+      } else if (kind === 'motion' || kind === 'sound') {
         playMotionBeep();
       }
       if (document.visibilityState !== 'visible') {
@@ -206,65 +241,106 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   }, []);
 
-  const teardownConnection = useCallback((roomId: string) => {
-    const conn = connsRef.current.get(roomId);
-    if (!conn) return;
-    conn.disposed = true;
-    const clearT = (id: number | null) => {
-      if (id !== null) window.clearTimeout(id);
-    };
-    clearT(conn.reconnectTimer);
-    clearT(conn.wsReconnectTimer);
-    clearT(conn.offerWatchdogTimer);
-    clearT(conn.iceRecoveryTimer);
-    if (conn.heartbeatTimer !== null) window.clearInterval(conn.heartbeatTimer);
-    conn.reconnectTimer = null;
-    conn.wsReconnectTimer = null;
-    conn.offerWatchdogTimer = null;
-    conn.iceRecoveryTimer = null;
-    conn.heartbeatTimer = null;
+  const dismissAllAlerts = useCallback(() => {
+    setAlerts([]);
+  }, []);
 
-    if (conn.monitorRec && conn.monitorRec.state !== 'inactive') {
+  const cleanupTalkResources = useCallback((conn: InternalSlotConn) => {
+    if (conn.talkKeepaliveTimer !== null) {
+      window.clearInterval(conn.talkKeepaliveTimer);
+      conn.talkKeepaliveTimer = null;
+    }
+    if (conn.talkMeterTimer !== null) {
+      window.clearInterval(conn.talkMeterTimer);
+      conn.talkMeterTimer = null;
+    }
+    if (conn.talkMeterCtx) {
       try {
-        conn.monitorRec.stop();
+        void conn.talkMeterCtx.close();
       } catch {}
+      conn.talkMeterCtx = null;
+    }
+    if (conn.talkSender) {
+      void conn.talkSender.replaceTrack(null).catch(() => {});
     }
     if (conn.talkStream) {
       conn.talkStream.getTracks().forEach((t) => t.stop());
       conn.talkStream = null;
     }
-    conn.talkSender = null;
-    if (conn.dc) {
-      try {
-        conn.dc.close();
-      } catch {}
-      conn.dc = null;
-    }
-    if (conn.pc) {
-      try {
-        conn.pc.close();
-      } catch {}
-      conn.pc = null;
-    }
-    if (conn.ws) {
-      try {
-        conn.ws.close();
-      } catch {}
-      conn.ws = null;
-    }
-    for (const [itemId, entry] of transferBufRef.current.entries()) {
-      if (entry.roomId === roomId) {
-        entry.resolve?.(null);
-        transferBufRef.current.delete(itemId);
-      }
-    }
   }, []);
+
+  const teardownConnection = useCallback(
+    (roomId: string) => {
+      const conn = connsRef.current.get(roomId);
+      if (!conn) return;
+      conn.disposed = true;
+      conn.talkPendingAbort = true;
+      const clearT = (id: number | null) => {
+        if (id !== null) window.clearTimeout(id);
+      };
+      clearT(conn.reconnectTimer);
+      clearT(conn.wsReconnectTimer);
+      clearT(conn.offerWatchdogTimer);
+      clearT(conn.iceRecoveryTimer);
+      if (conn.heartbeatTimer !== null) window.clearInterval(conn.heartbeatTimer);
+      conn.reconnectTimer = null;
+      conn.wsReconnectTimer = null;
+      conn.offerWatchdogTimer = null;
+      conn.iceRecoveryTimer = null;
+      conn.heartbeatTimer = null;
+
+      if (conn.monitorRec && conn.monitorRec.state !== 'inactive') {
+        try {
+          conn.monitorRec.stop();
+        } catch {}
+      }
+      cleanupTalkResources(conn);
+      conn.talkSender = null;
+      if (conn.dc) {
+        try {
+          conn.dc.close();
+        } catch {}
+        conn.dc = null;
+      }
+      if (conn.pc) {
+        try {
+          conn.pc.close();
+        } catch {}
+        conn.pc = null;
+      }
+      if (conn.ws) {
+        try {
+          if (conn.ws.readyState === WebSocket.OPEN) {
+            conn.ws.send(JSON.stringify({type: 'leave'}));
+          }
+          conn.ws.close();
+        } catch {}
+        conn.ws = null;
+      }
+      for (const [itemId, entry] of transferBufRef.current.entries()) {
+        if (entry.roomId === roomId) {
+          if (entry.inactivityTimer !== null) {
+            window.clearTimeout(entry.inactivityTimer);
+          }
+          entry.cancelled = true;
+          entry.resolve?.(null);
+          transferBufRef.current.delete(itemId);
+        }
+      }
+    },
+    [cleanupTalkResources]
+  );
 
   const sendCommand = useCallback(
     async (
       roomId: string,
       type: MonitorCommandPayload['type'],
-      extra?: {policyPatch?: Partial<CameraPolicy>; enabled?: boolean; itemId?: string}
+      extra?: {
+        policyPatch?: Partial<CameraPolicy>;
+        enabled?: boolean;
+        itemId?: string;
+        spokenText?: string;
+      }
     ): Promise<boolean> => {
       const conn = connsRef.current.get(roomId);
       if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) {
@@ -279,6 +355,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         policyPatch: extra?.policyPatch,
         enabled: extra?.enabled,
         itemId: extra?.itemId,
+        spokenText: extra?.spokenText,
       };
       try {
         const env = await conn.crypto.encrypt(cmd);
@@ -289,6 +366,71 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       }
     },
     [deviceInfo.deviceId, deviceInfo.deviceName]
+  );
+
+  const pullItemViaConn = useCallback(
+    async (roomId: string, itemId: string): Promise<VaultMediaItem | null> => {
+      const conn = connsRef.current.get(roomId);
+      if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) return null;
+      return new Promise(async (resolve) => {
+        const makeTimeout = () =>
+          window.setTimeout(() => {
+            transferBufRef.current.delete(itemId);
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 0, loading: false}},
+            }));
+            resolve(null);
+          }, 15_000);
+
+        const existing = transferBufRef.current.get(itemId);
+        if (existing) {
+          existing.cancelled = false;
+          if (existing.inactivityTimer !== null) window.clearTimeout(existing.inactivityTimer);
+          existing.inactivityTimer = makeTimeout();
+          existing.resolve = (it) => resolve(it);
+        } else {
+          transferBufRef.current.set(itemId, {
+            roomId,
+            byteChunks: [],
+            received: 0,
+            totalChunks: 1,
+            cancelled: false,
+            inactivityTimer: makeTimeout(),
+            meta: {
+              itemId,
+              chunkIndex: 0,
+              totalChunks: 1,
+              mimeType: 'video/webm',
+              kind: 'clip',
+              trigger: 'manual',
+              timestamp: Date.now(),
+              cameraLabel: '',
+              dataB64Chunk: '',
+            },
+            resolve: (it) => resolve(it),
+          });
+        }
+        patchSlot(roomId, (prev) => ({
+          ...prev,
+          remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 4, loading: true}},
+        }));
+        const ok = await sendCommand(roomId, 'VAULT_ITEM_DOWNLOAD_REQ', {itemId});
+        if (!ok) {
+          const cur = transferBufRef.current.get(itemId);
+          if (cur?.inactivityTimer !== null && cur?.inactivityTimer !== undefined) {
+            window.clearTimeout(cur.inactivityTimer);
+          }
+          transferBufRef.current.delete(itemId);
+          patchSlot(roomId, (prev) => ({
+            ...prev,
+            remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 0, loading: false}},
+          }));
+          resolve(null);
+        }
+      });
+    },
+    [patchSlot, sendCommand]
   );
 
   const attachDataChannelHandlers = useCallback(
@@ -320,8 +462,13 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
 
       dc.onclose = () => {
         if (conn.disposed) return;
+        conn.talkPendingAbort = true;
+        cleanupTalkResources(conn);
         patchSlot(roomId, (prev) => ({
           ...prev,
+          isTalking: false,
+          talkLocked: false,
+          localTalkLevel: 0,
           linkPhase: prev.status === 'connected' ? 'recovering' : prev.linkPhase,
         }));
       };
@@ -362,6 +509,12 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
             const name = slotsRef.current[roomId]?.label || peer.label;
             patchSlot(roomId, (prev) => ({...prev, lastMotionAt: msg.timestamp}));
             pushAlert(roomId, name, 'motion', msg.message || 'Motion detected');
+          } else if (msg.type === 'SOUND_ALERT') {
+            const name = slotsRef.current[roomId]?.label || peer.label;
+            pushAlert(roomId, name, 'sound', msg.message || 'Loud sound detected');
+          } else if (msg.type === 'TAMPER_ALERT') {
+            const name = slotsRef.current[roomId]?.label || peer.label;
+            pushAlert(roomId, name, 'tamper', msg.message || 'Lens obstruction detected');
           } else if (msg.type === 'THEFT_ALERT') {
             const name = slotsRef.current[roomId]?.label || peer.label;
             patchSlot(roomId, (prev) => ({...prev, lastTheftAt: msg.timestamp}));
@@ -369,52 +522,127 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           } else if (msg.type === 'CONTENTION_ALERT') {
             const name = slotsRef.current[roomId]?.label || peer.label;
             pushAlert(roomId, name, 'contention', msg.message || 'Camera paused by OS app');
+          } else if (msg.type === 'EVENT_LOG_RES' && msg.events) {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              eventLog: msg.events || [],
+            }));
           } else if (msg.type === 'SNAPSHOT_CAPTURED' && msg.snapshotDataUrl) {
             patchSlot(roomId, (prev) => ({
               ...prev,
               lastSnapshotDataUrl: msg.snapshotDataUrl || prev.lastSnapshotDataUrl,
             }));
           } else if (msg.type === 'VAULT_LIST_RES' && msg.vaultItems) {
+            const incomingItems = msg.vaultItems || [];
             patchSlot(roomId, (prev) => ({
               ...prev,
-              remoteVaultItems: msg.vaultItems || [],
+              remoteVaultItems: incomingItems,
             }));
+            if (autoSyncProtectedRef.current && incomingItems.length > 0) {
+              void (async () => {
+                try {
+                  const local = await listVaultItems();
+                  const localOriginSet = new Set(
+                    local.map((x) => x.originItemId).filter((x): x is string => Boolean(x))
+                  );
+                  const priority = incomingItems.filter(
+                    (it) =>
+                      (it.locked || it.kind === 'theft_evidence') &&
+                      !localOriginSet.has(it.id) &&
+                      !autoSyncQueueRef.current.has(it.id) &&
+                      !transferBufRef.current.has(it.id)
+                  );
+                  for (const item of priority.slice(0, 3)) {
+                    if (conn.disposed || conn.dc?.readyState !== 'open') break;
+                    autoSyncQueueRef.current.add(item.id);
+                    await pullItemViaConn(roomId, item.id);
+                    autoSyncQueueRef.current.delete(item.id);
+                  }
+                } catch {}
+              })();
+            }
           } else if (msg.type === 'VAULT_ITEM_CHUNK' && msg.vaultTransfer) {
             const tr = msg.vaultTransfer;
-            const existing = transferBufRef.current.get(tr.itemId) || {
-              roomId,
-              chunks: new Array<string>(tr.totalChunks),
-              received: 0,
-              totalChunks: tr.totalChunks,
-              meta: tr,
-            };
-            if (!existing.chunks[tr.chunkIndex]) {
-              existing.chunks[tr.chunkIndex] = tr.dataB64Chunk;
+            let existing = transferBufRef.current.get(tr.itemId);
+            if (!existing) {
+              existing = {
+                roomId,
+                byteChunks: new Array<Uint8Array<ArrayBuffer> | null>(tr.totalChunks).fill(null),
+                received: 0,
+                totalChunks: tr.totalChunks,
+                cancelled: false,
+                inactivityTimer: null,
+                meta: tr,
+              };
+              transferBufRef.current.set(tr.itemId, existing);
+            }
+            if (existing.cancelled) {
+              return;
+            }
+
+            if (existing.inactivityTimer !== null) {
+              window.clearTimeout(existing.inactivityTimer);
+            }
+            existing.inactivityTimer = window.setTimeout(() => {
+              const cur = transferBufRef.current.get(tr.itemId);
+              if (!cur) return;
+              transferBufRef.current.delete(tr.itemId);
+              patchSlot(roomId, (prev) => ({
+                ...prev,
+                remoteTransfers: {
+                  ...prev.remoteTransfers,
+                  [tr.itemId]: {progress: 0, loading: false},
+                },
+              }));
+              cur.resolve?.(null);
+            }, 15_000);
+
+            if (!existing.byteChunks[tr.chunkIndex]) {
+              const bin = atob(tr.dataB64Chunk);
+              const bytes = new Uint8Array(new ArrayBuffer(bin.length));
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              existing.byteChunks[tr.chunkIndex] = bytes;
               existing.received += 1;
             }
             if (tr.thumbnailDataUrl && !existing.meta.thumbnailDataUrl) {
               existing.meta.thumbnailDataUrl = tr.thumbnailDataUrl;
             }
-            transferBufRef.current.set(tr.itemId, existing);
+            if (tr.locked !== undefined) existing.meta.locked = tr.locked;
+            if (tr.note && !existing.meta.note) existing.meta.note = tr.note;
 
             const pct = Math.min(100, Math.round((existing.received / tr.totalChunks) * 100));
+            const done = existing.received >= tr.totalChunks;
             patchSlot(roomId, (prev) => ({
               ...prev,
               remoteTransfers: {
                 ...prev.remoteTransfers,
-                [tr.itemId]: {progress: pct, loading: existing.received < tr.totalChunks},
+                [tr.itemId]: {progress: pct, loading: !done},
               },
             }));
 
-            if (existing.received >= tr.totalChunks) {
-              const fullB64 = existing.chunks.join('');
-              const bin = atob(fullB64);
-              const bytes = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-              const blob = new Blob([bytes], {type: tr.mimeType});
+            if (done) {
+              if (existing.inactivityTimer !== null) {
+                window.clearTimeout(existing.inactivityTimer);
+                existing.inactivityTimer = null;
+              }
+              const orderedParts = existing.byteChunks.filter(
+                (p): p is Uint8Array<ArrayBuffer> => Boolean(p)
+              );
+              const blob = new Blob(orderedParts, {type: tr.mimeType});
               const isImg = tr.mimeType.startsWith('image/');
+              const imgDataUrl = isImg
+                ? await new Promise<string | undefined>((res) => {
+                    const reader = new FileReader();
+                    reader.onload = () =>
+                      res(typeof reader.result === 'string' ? reader.result : undefined);
+                    reader.onerror = () => res(undefined);
+                    reader.readAsDataURL(blob);
+                  })
+                : undefined;
+
               const fullItem: VaultMediaItem = {
                 id: `remote_${tr.itemId}`,
+                originItemId: tr.itemId,
                 cameraRoomId: roomId,
                 cameraLabel: tr.cameraLabel || peer.label,
                 kind: tr.kind,
@@ -423,11 +651,11 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
                 durationSec: tr.durationSec,
                 sizeBytes: blob.size,
                 mimeType: tr.mimeType,
-                locked: false,
-                thumbnailDataUrl: existing.meta.thumbnailDataUrl,
-                dataUrl: isImg ? `data:${tr.mimeType};base64,${fullB64}` : undefined,
+                locked: Boolean(existing.meta.locked ?? tr.kind === 'theft_evidence'),
+                thumbnailDataUrl: existing.meta.thumbnailDataUrl || imgDataUrl,
+                dataUrl: imgDataUrl,
                 blob: isImg ? undefined : blob,
-                note: 'Pulled remotely from Camera Vault',
+                note: existing.meta.note || 'Synced wirelessly from Camera Vault',
                 source: 'monitor',
               };
               await saveVaultItem(fullItem);
@@ -435,10 +663,19 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
               existing.resolve?.(fullItem);
               transferBufRef.current.delete(tr.itemId);
             }
+          } else if (msg.type === 'TALK_MUTEX_GRANTED') {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              talkDeniedReason: null,
+            }));
           } else if (msg.type === 'TALK_MUTEX_DENIED') {
+            conn.talkPendingAbort = true;
+            cleanupTalkResources(conn);
             patchSlot(roomId, (prev) => ({
               ...prev,
               isTalking: false,
+              talkLocked: false,
+              localTalkLevel: 0,
               talkDeniedReason: msg.message || 'Another Monitor is talking',
             }));
             window.setTimeout(() => {
@@ -448,7 +685,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         } catch {}
       };
     },
-    [patchSlot, pushAlert, sendCommand]
+    [cleanupTalkResources, patchSlot, pullItemViaConn, pushAlert, sendCommand]
   );
 
   const connectCameraSlot = useCallback(
@@ -470,6 +707,10 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         monitorRecStartedAt: 0,
         talkStream: null,
         talkSender: null,
+        talkPendingAbort: false,
+        talkKeepaliveTimer: null,
+        talkMeterCtx: null,
+        talkMeterTimer: null,
         reconnectTimer: null,
         wsReconnectTimer: null,
         heartbeatTimer: null,
@@ -802,16 +1043,31 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     [attachDataChannelHandlers, deviceInfo.deviceId, deviceInfo.deviceName, patchSlot, teardownConnection]
   );
 
-  // Auto-connect trusted cameras when enabled
+  // Auto-connect trusted cameras when enabled, and cleanly tear down when Monitor Console closes
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      for (const id of Array.from(connsRef.current.keys())) {
+        teardownConnection(id);
+        connsRef.current.delete(id);
+        patchSlot(id, (prev) => ({
+          ...prev,
+          status: 'idle',
+          linkPhase: 'idle',
+          remoteStream: null,
+          isTalking: false,
+          isMonitorRecording: false,
+          errorMessage: null,
+        }));
+      }
+      return;
+    }
     const saved = getPairedCameras();
     for (const p of saved) {
       if (p.autoReconnect && !connsRef.current.has(p.roomId)) {
         void connectCameraSlot(p);
       }
     }
-  }, [connectCameraSlot, enabled]);
+  }, [connectCameraSlot, enabled, patchSlot, teardownConnection]);
 
   // Real WebRTC Telemetry (RTT Latency + Bitrate) & Monitor Rec Duration Ticker (1.5s, paused when hidden)
   useEffect(() => {
@@ -971,7 +1227,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
                 label:
                   customLabel?.trim() ||
                   (typeof msg.cameraName === 'string' ? msg.cameraName : `Camera PIN ${cleanPin}`),
-                transport: 'offline_pin',
+                transport: 'relay',
                 autoReconnect: true,
               });
               done({ok: true});
@@ -1057,7 +1313,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       if (!slot.remoteStream) return;
       try {
         const mime = pickSupportedVideoMimeType();
-        const rec = new MediaRecorder(slot.remoteStream, {mimeType: mime});
+        const {recorder: rec} = createCompatMediaRecorder(slot.remoteStream, mime);
         conn.monitorRecChunks = [];
         conn.monitorRecStartedAt = Date.now();
         rec.ondataavailable = (ev) => {
@@ -1109,20 +1365,36 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     [patchSlot, sendCommand]
   );
 
-  // Hold-to-Talk Push-to-Talk Microphone with Hardware Mutex lock
+  // Hold-to-Talk & Hands-Free Intercom with Hardware Mutex Lock, Keepalive, & Mic VU Meter
   const startHoldToTalk = useCallback(
-    async (roomId: string) => {
+    async (roomId: string, lockedMode = false) => {
       const conn = connsRef.current.get(roomId);
-      if (!conn || !conn.pc) return;
+      if (!conn || !conn.pc || conn.disposed) return;
+      if (conn.slotState.isTalking) {
+        if (lockedMode && !conn.slotState.talkLocked) {
+          patchSlot(roomId, (prev) => ({...prev, talkLocked: true}));
+        }
+        return;
+      }
+
+      conn.talkPendingAbort = false;
       const ok = await sendCommand(roomId, 'HOLD_TALK_START');
-      if (!ok) return;
+      if (!ok || conn.talkPendingAbort || conn.disposed) return;
+
       try {
         const mic = await navigator.mediaDevices.getUserMedia({
           audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
         });
         const track = mic.getAudioTracks()[0];
-        if (!track) return;
+        if (!track || conn.talkPendingAbort || conn.disposed) {
+          mic.getTracks().forEach((t) => t.stop());
+          if (!conn.disposed) await sendCommand(roomId, 'HOLD_TALK_END');
+          return;
+        }
+
+        cleanupTalkResources(conn);
         conn.talkStream = mic;
+
         const sender = conn.pc
           .getSenders()
           .find((s) => s.track?.kind === 'audio' || (!s.track && s.dtmf !== undefined));
@@ -1132,12 +1404,55 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         } else {
           conn.talkSender = conn.pc.addTrack(track, mic);
         }
-        patchSlot(roomId, (prev) => ({...prev, isTalking: true, talkDeniedReason: null}));
+
+        // Mic VU Meter sampling
+        try {
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
+          if (Ctx) {
+            const actx = new Ctx();
+            const src = actx.createMediaStreamSource(mic);
+            const analyser = actx.createAnalyser();
+            analyser.fftSize = 128;
+            src.connect(analyser);
+            const buf = new Uint8Array(analyser.frequencyBinCount);
+            conn.talkMeterCtx = actx;
+            conn.talkMeterTimer = window.setInterval(() => {
+              if (conn.disposed || conn.talkPendingAbort) return;
+              analyser.getByteFrequencyData(buf);
+              let sum = 0;
+              for (let i = 0; i < buf.length; i++) sum += buf[i];
+              const pct = Math.min(100, Math.round(((sum / buf.length) / 95) * 100));
+              patchSlot(roomId, (prev) =>
+                prev.isTalking ? {...prev, localTalkLevel: pct} : prev
+              );
+            }, 110);
+          }
+        } catch {}
+
+        conn.talkKeepaliveTimer = window.setInterval(() => {
+          if (!conn.disposed && !conn.talkPendingAbort) {
+            void sendCommand(roomId, 'HOLD_TALK_PING');
+          }
+        }, 5000);
+
+        playPttCue(true);
+        patchSlot(roomId, (prev) => ({
+          ...prev,
+          isTalking: true,
+          talkLocked: lockedMode,
+          localTalkLevel: 12,
+          talkDeniedReason: null,
+        }));
       } catch {
+        cleanupTalkResources(conn);
         await sendCommand(roomId, 'HOLD_TALK_END');
         patchSlot(roomId, (prev) => ({
           ...prev,
           isTalking: false,
+          talkLocked: false,
+          localTalkLevel: 0,
           talkDeniedReason: 'Microphone access denied — allow mic for Intercom.',
         }));
         window.setTimeout(() => {
@@ -1145,25 +1460,46 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         }, 3500);
       }
     },
-    [patchSlot, sendCommand]
+    [cleanupTalkResources, patchSlot, sendCommand]
   );
 
   const stopHoldToTalk = useCallback(
     async (roomId: string) => {
       const conn = connsRef.current.get(roomId);
+      const wasTalking = Boolean(conn?.slotState.isTalking);
       if (conn) {
-        if (conn.talkSender) {
-          await conn.talkSender.replaceTrack(null).catch(() => {});
-        }
-        if (conn.talkStream) {
-          conn.talkStream.getTracks().forEach((t) => t.stop());
-          conn.talkStream = null;
-        }
+        conn.talkPendingAbort = true;
+        cleanupTalkResources(conn);
       }
-      patchSlot(roomId, (prev) => ({...prev, isTalking: false}));
+      if (wasTalking) playPttCue(false);
+      patchSlot(roomId, (prev) => ({
+        ...prev,
+        isTalking: false,
+        talkLocked: false,
+        localTalkLevel: 0,
+      }));
       await sendCommand(roomId, 'HOLD_TALK_END');
     },
-    [patchSlot, sendCommand]
+    [cleanupTalkResources, patchSlot, sendCommand]
+  );
+
+  const toggleLockToTalk = useCallback(
+    async (roomId: string) => {
+      const slot = slotsRef.current[roomId];
+      if (!slot) return;
+      if (slot.isTalking && slot.talkLocked) {
+        await stopHoldToTalk(roomId);
+      } else {
+        await startHoldToTalk(roomId, true);
+      }
+    },
+    [startHoldToTalk, stopHoldToTalk]
+  );
+
+  const sendSpeakPreset = useCallback(
+    (roomId: string, spokenText: string) =>
+      sendCommand(roomId, 'SPEAK_PRESET', {spokenText}),
+    [sendCommand]
   );
 
   const toggleSlotSpeakerMute = useCallback(
@@ -1277,11 +1613,10 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         };
       });
 
-      return JSON.stringify({
-        k: 'cc_direct_offer',
+      return encodeDirectOfferToken({
         monId: deviceInfo.deviceId,
         monName: deviceInfo.deviceName,
-        sdp: pc.localDescription,
+        sdp: pc.localDescription || offer,
       });
     },
     [deviceInfo.deviceId, deviceInfo.deviceName]
@@ -1294,20 +1629,14 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         return {ok: false, error: 'Generate a Direct Offer QR first.'};
       }
       try {
-        const parsed = JSON.parse(answerStr.trim()) as {
-          k?: string;
-          roomId?: string;
-          accessKey?: string;
-          name?: string;
-          sdp?: RTCSessionDescriptionInit;
-        };
-        if (parsed.k !== 'cc_direct_answer' || !parsed.sdp || !parsed.roomId || !parsed.accessKey) {
-          return {ok: false, error: 'Invalid Direct Answer QR code.'};
+        const decoded = await decodePairingToken(answerStr);
+        if (!decoded || decoded.kind !== 'direct_answer' || !decoded.sdp) {
+          return {ok: false, error: 'Invalid Direct Offline Answer QR code.'};
         }
 
-        const roomId = parsed.roomId;
-        const accessKey = parsed.accessKey;
-        const camLabel = parsed.name || pending.label;
+        const roomId = decoded.roomId;
+        const accessKey = decoded.accessKey;
+        const camLabel = decoded.name || pending.label;
         const ctx = await createRoomCryptoContext(roomId, accessKey);
 
         const peer: PairedCameraPeer = {
@@ -1315,7 +1644,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           accessKey,
           label: camLabel,
           fingerprint: roomId,
-          transport: 'offline_qr',
+          transport: 'offline_direct',
           pairedAt: Date.now(),
           lastConnectedAt: Date.now(),
           autoReconnect: true,
@@ -1341,6 +1670,10 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           monitorRecStartedAt: 0,
           talkStream: null,
           talkSender: null,
+          talkPendingAbort: false,
+          talkKeepaliveTimer: null,
+          talkMeterCtx: null,
+          talkMeterTimer: null,
           reconnectTimer: null,
           wsReconnectTimer: null,
           heartbeatTimer: null,
@@ -1389,7 +1722,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         // Full shared protocol handlers (includes Vault chunks, Snapshot, ACK, Contention!)
         attachDataChannelHandlers(roomId, peer, conn, ctx, pending.dc);
 
-        await pending.pc.setRemoteDescription(new RTCSessionDescription(parsed.sdp));
+        await pending.pc.setRemoteDescription(new RTCSessionDescription(decoded.sdp));
         pendingDirectRef.current = null;
         return {ok: true};
       } catch (err) {
@@ -1406,6 +1739,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     setFocusedRoomId,
     alerts,
     dismissAlert,
+    dismissAllAlerts,
     pairAndConnectCamera,
     pairViaOfflinePin,
     createDirectQrOffer,
@@ -1431,58 +1765,32 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       sendCommand(roomId, 'VAULT_ITEM_LOCK', {itemId}),
     deleteRemoteVaultItem: (roomId: string, itemId: string) =>
       sendCommand(roomId, 'VAULT_ITEM_DELETE', {itemId}),
-    pullRemoteVaultItem: async (roomId: string, itemId: string): Promise<VaultMediaItem | null> => {
-      const conn = connsRef.current.get(roomId);
-      if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) return null;
-      return new Promise(async (resolve) => {
-        const timer = window.setTimeout(() => {
-          transferBufRef.current.delete(itemId);
-          patchSlot(roomId, (prev) => ({
-            ...prev,
-            remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 0, loading: false}},
-          }));
-          resolve(null);
-        }, 25000);
-        const existing = transferBufRef.current.get(itemId);
-        if (existing) {
-          existing.resolve = (it) => {
-            clearTimeout(timer);
-            resolve(it);
-          };
-        } else {
-          transferBufRef.current.set(itemId, {
-            roomId,
-            chunks: [],
-            received: 0,
-            totalChunks: 1,
-            meta: {
-              itemId,
-              chunkIndex: 0,
-              totalChunks: 1,
-              mimeType: 'video/webm',
-              kind: 'clip',
-              trigger: 'manual',
-              timestamp: Date.now(),
-              cameraLabel: '',
-              dataB64Chunk: '',
-            },
-            resolve: (it) => {
-              clearTimeout(timer);
-              resolve(it);
-            },
-          });
+    pullRemoteVaultItem: (roomId: string, itemId: string) => pullItemViaConn(roomId, itemId),
+    cancelRemoteVaultPull: async (roomId: string, itemId: string) => {
+      const entry = transferBufRef.current.get(itemId);
+      if (entry) {
+        entry.cancelled = true;
+        if (entry.inactivityTimer !== null) {
+          window.clearTimeout(entry.inactivityTimer);
+          entry.inactivityTimer = null;
         }
-        patchSlot(roomId, (prev) => ({
-          ...prev,
-          remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 5, loading: true}},
-        }));
-        await sendCommand(roomId, 'VAULT_ITEM_DOWNLOAD_REQ', {itemId});
-      });
+        entry.resolve?.(null);
+        transferBufRef.current.delete(itemId);
+      }
+      patchSlot(roomId, (prev) => ({
+        ...prev,
+        remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 0, loading: false}},
+      }));
+      await sendCommand(roomId, 'VAULT_ITEM_CANCEL_REQ', {itemId});
     },
+    autoSyncProtected,
+    setAutoSyncProtected,
     toggleMonitorRecording,
     captureMonitorSnapshot,
     startHoldToTalk,
     stopHoldToTalk,
+    toggleLockToTalk,
+    sendSpeakPreset,
     toggleSlotSpeakerMute,
     focusNextCamera,
     focusPrevCamera,

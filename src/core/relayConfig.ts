@@ -1,4 +1,6 @@
 import {isAndroidApk} from './platform';
+import {VaultMediaItem} from './types';
+import {listVaultItems, saveVaultItem} from './vaultDb';
 
 const RELAY_CFG_KEY = 'chronocam_v2_relay_config';
 const DEFAULT_CLOUD_RELAY_HTTP =
@@ -257,6 +259,152 @@ export async function getAsyncProductionRtcConfig(): Promise<RTCConfiguration> {
   };
 }
 
+interface SerializedVaultItem extends Omit<VaultMediaItem, 'blob'> {
+  blobBase64?: string;
+}
+
+const BACKUP_LS_EXACT_KEYS = new Set([
+  'chronocam_settings_v1',
+  'chronocam_alarms_v1',
+  'chronocam_world_cities_v1',
+]);
+
+function isAllowedBackupKey(k: string): boolean {
+  return k.startsWith('chronocam_v2_') || BACKUP_LS_EXACT_KEYS.has(k);
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 24576; // multiple of 3 so chunks concatenate cleanly without '=' padding
+  let b64 = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    let bin = '';
+    for (let j = 0; j < slice.length; j++) {
+      bin += String.fromCharCode(slice[j]);
+    }
+    b64 += btoa(bin);
+  }
+  return b64;
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], {type: mimeType || 'application/octet-stream'});
+}
+
+export async function exportFullDeviceBackupJson(options?: {
+  includeVaultMedia?: boolean;
+}): Promise<{
+  json: string;
+  stats: {keysCount: number; vaultItemsCount: number; totalBytes: number};
+}> {
+  const includeVault = options?.includeVaultMedia !== false;
+  const bundle: Record<string, string | null> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && isAllowedBackupKey(k)) {
+      bundle[k] = localStorage.getItem(k);
+    }
+  }
+
+  const serializedVault: SerializedVaultItem[] = [];
+  let totalBytes = 0;
+  if (includeVault) {
+    const items = await listVaultItems();
+    for (const item of items) {
+      const {blob, ...rest} = item;
+      const entry: SerializedVaultItem = {...rest};
+      if (blob && blob.size > 0) {
+        entry.blobBase64 = await blobToBase64(blob);
+        totalBytes += blob.size;
+      } else if (item.sizeBytes) {
+        totalBytes += item.sizeBytes;
+      }
+      serializedVault.push(entry);
+    }
+  }
+
+  const payload = {
+    format: 'chronocam-full-backup-v3',
+    exportedAt: new Date().toISOString(),
+    data: bundle,
+    vaultItems: serializedVault,
+  };
+
+  return {
+    json: JSON.stringify(payload),
+    stats: {
+      keysCount: Object.keys(bundle).length,
+      vaultItemsCount: serializedVault.length,
+      totalBytes,
+    },
+  };
+}
+
+export async function importFullDeviceBackupJson(raw: string): Promise<{
+  ok: boolean;
+  restoredKeys: number;
+  restoredVaultItems: number;
+  error?: string;
+}> {
+  try {
+    const parsed = JSON.parse(raw) as {
+      format?: string;
+      data?: Record<string, string | null>;
+      vaultItems?: SerializedVaultItem[];
+    };
+
+    const isV3 = parsed.format === 'chronocam-full-backup-v3';
+    const isV2 = parsed.format === 'chronocam-keyring-v2';
+
+    if ((!isV3 && !isV2) || !parsed.data) {
+      return {
+        ok: false,
+        restoredKeys: 0,
+        restoredVaultItems: 0,
+        error: 'Unrecognized backup file format.',
+      };
+    }
+
+    let restoredKeys = 0;
+    for (const [k, v] of Object.entries(parsed.data)) {
+      if (isAllowedBackupKey(k) && typeof v === 'string') {
+        localStorage.setItem(k, v);
+        restoredKeys += 1;
+      }
+    }
+
+    let restoredVaultItems = 0;
+    if (isV3 && Array.isArray(parsed.vaultItems)) {
+      for (const entry of parsed.vaultItems) {
+        if (!entry || !entry.id || !entry.kind) continue;
+        const {blobBase64, ...rest} = entry;
+        const reconstructed: VaultMediaItem = {...rest};
+        if (blobBase64) {
+          reconstructed.blob = base64ToBlob(blobBase64, entry.mimeType || 'video/mp4');
+        }
+        await saveVaultItem(reconstructed, 0);
+        restoredVaultItems += 1;
+      }
+    }
+
+    return {ok: true, restoredKeys, restoredVaultItems};
+  } catch {
+    return {
+      ok: false,
+      restoredKeys: 0,
+      restoredVaultItems: 0,
+      error: 'Could not read backup file. Make sure it is a valid ChronoCam backup JSON.',
+    };
+  }
+}
+
 export function exportTrustedKeyringJson(): string {
   const keysToSave = [
     'chronocam_v2_room_id',
@@ -289,7 +437,7 @@ export function importTrustedKeyringJson(raw: string): {ok: boolean; error?: str
       return {ok: false, error: 'Invalid backup keyring format.'};
     }
     for (const [k, v] of Object.entries(parsed.data)) {
-      if (k.startsWith('chronocam_v2_') && typeof v === 'string') {
+      if (isAllowedBackupKey(k) && typeof v === 'string') {
         localStorage.setItem(k, v);
       }
     }

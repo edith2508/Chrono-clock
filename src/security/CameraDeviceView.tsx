@@ -13,6 +13,7 @@ import {
   Flashlight,
   FolderLock,
   HardDrive,
+  Lock,
   Mic,
   MicOff,
   MoonStar,
@@ -21,11 +22,13 @@ import {
   Radio,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Square,
   SwitchCamera,
   Trash2,
   UserCheck,
   UserX,
+  Eye,
   Volume2,
   Wifi,
   WifiOff,
@@ -33,13 +36,23 @@ import {
 import {
   CameraHardwareStatus,
   CameraHealthTelemetry,
+  CameraLifecycleState,
   CameraPolicy,
   ConnectionLinkPhase,
+  SecurityEventEntry,
   TrustedMonitorPeer,
 } from '../core/types';
+import {
+  copyTextSafely,
+  getNativeCapabilitiesSnapshot,
+  getPlatformCapabilities,
+  NativeCapabilitiesSnapshot,
+} from '../core/platform';
+import {encodeQuickPairToken} from '../core/pairingCodec';
 import {SlideToSiren} from './SlideToSiren';
 import {PolicyForm} from './PolicyForm';
 import {ZoneMaskEditor} from './ZoneMaskEditor';
+import {QrCameraScanner} from './QrCameraScanner';
 
 interface CameraDeviceViewProps {
   roomId: string;
@@ -59,8 +72,13 @@ interface CameraDeviceViewProps {
   recordingDurationSec: number;
   postMotionRemainingSec: number | null;
   motionDetected: boolean;
+  soundDetected: boolean;
+  tamperDetected: boolean;
+  securityEvents: SecurityEventEntry[];
   activeTalkHolder: {monitorId: string; monitorName: string; acquiredAt: number} | null;
   autoDisguiseCountdownSec: number | null;
+  batteryUnrestricted: boolean | null;
+  onRequestBatteryExemption: () => Promise<boolean>;
   onCancelAutoDisguise: () => void;
   onStartCamera: () => Promise<void>;
   onStopCamera: () => Promise<void>;
@@ -84,6 +102,18 @@ interface CameraDeviceViewProps {
   onLockToClock: () => void;
   onStealthBlackout: () => void;
 }
+
+const LIFECYCLE_BADGE: Record<CameraLifecycleState, {label: string; cls: string}> = {
+  off: {label: 'Standby Off', cls: 'bg-zinc-800 text-zinc-400 border border-white/10'},
+  starting: {label: 'Starting Optics', cls: 'bg-amber-500/20 text-amber-300 border border-amber-500/40'},
+  standby_disarmed: {label: 'Disarmed', cls: 'bg-zinc-800 text-zinc-300 border border-white/15'},
+  standby_armed: {label: 'Standby Armed', cls: 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35'},
+  streaming: {label: 'Streaming Live', cls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'},
+  recording: {label: 'Recording Active', cls: 'bg-rose-600/25 text-rose-200 border border-rose-500/50'},
+  screen_off_native: {label: 'Screen-Off Native', cls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'},
+  recovering: {label: 'Recovering Hardware', cls: 'bg-amber-500/20 text-amber-300 border border-amber-500/45'},
+  stopping: {label: 'Stopping...', cls: 'bg-zinc-800 text-zinc-400 border border-white/10'},
+};
 
 const LINK_PHASE_LABEL: Record<ConnectionLinkPhase, string> = {
   idle: 'Standby Offline',
@@ -113,8 +143,13 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   recordingDurationSec,
   postMotionRemainingSec,
   motionDetected,
+  soundDetected,
+  tamperDetected,
+  securityEvents,
   activeTalkHolder,
   autoDisguiseCountdownSec,
+  batteryUnrestricted,
+  onRequestBatteryExemption,
   onCancelAutoDisguise,
   onStartCamera,
   onStopCamera,
@@ -136,6 +171,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   onLockToClock,
   onStealthBlackout,
 }) => {
+  const caps = getPlatformCapabilities();
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedId, setCopiedId] = useState(false);
   const [showZones, setShowZones] = useState(false);
@@ -144,7 +180,19 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   const [directAnswerOut, setDirectAnswerOut] = useState('');
   const [directAnswerQr, setDirectAnswerQr] = useState('');
   const [directErr, setDirectErr] = useState('');
+  const [directBusy, setDirectBusy] = useState(false);
+  const [confirmStopRec, setConfirmStopRec] = useState(false);
+  const [confirmDeleteMonitorId, setConfirmDeleteMonitorId] = useState<string | null>(null);
+  const [nativeInfo, setNativeInfo] = useState<NativeCapabilitiesSnapshot | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (caps.runtime === 'apk') {
+      void getNativeCapabilitiesSnapshot().then((snap) => {
+        if (snap) setNativeInfo(snap);
+      });
+    }
+  }, [caps.runtime]);
 
   useEffect(() => {
     if (videoRef.current && previewStream) {
@@ -156,11 +204,10 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   }, [previewStream]);
 
   useEffect(() => {
-    const payload = JSON.stringify({
-      v: 2,
+    const payload = encodeQuickPairToken({
       roomId,
       accessKey,
-      pin: policy.offlinePin,
+      pin: policy.allowQuickPinPairing ? policy.offlinePin : undefined,
       name: policy.cameraName,
     });
     QRCode.toDataURL(payload, {
@@ -170,101 +217,156 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
     })
       .then(setQrDataUrl)
       .catch(() => {});
-  }, [accessKey, policy.cameraName, policy.offlinePin, roomId]);
+  }, [accessKey, policy.allowQuickPinPairing, policy.cameraName, policy.offlinePin, roomId]);
 
   const copyPayload = async () => {
-    const payload = JSON.stringify({
+    const payload = encodeQuickPairToken({
       roomId,
       accessKey,
-      pin: policy.offlinePin,
+      pin: policy.allowQuickPinPairing ? policy.offlinePin : undefined,
       name: policy.cameraName,
     });
-    try {
-      await navigator.clipboard.writeText(payload);
+    const ok = await copyTextSafely(payload);
+    if (ok) {
       setCopiedId(true);
       window.setTimeout(() => setCopiedId(false), 1800);
-    } catch {}
+    }
   };
 
+  const handleDirectOfferToken = async (rawToken: string) => {
+    if (!onAcceptDirectQrOffer) return;
+    setDirectErr('');
+    if (!isCameraActive) {
+      setDirectErr('Turn On Camera Unit before accepting a Direct Offline Offer.');
+      return;
+    }
+    setDirectBusy(true);
+    const res = await onAcceptDirectQrOffer(rawToken);
+    setDirectBusy(false);
+    if (!res.ok || !res.answerPayload) {
+      setDirectErr(res.error || 'Could not process Monitor Direct Offer.');
+      return;
+    }
+    setDirectAnswerOut(res.answerPayload);
+    QRCode.toDataURL(res.answerPayload, {
+      width: 240,
+      margin: 1,
+      color: {dark: '#f4f4f5', light: '#0a0c10'},
+    })
+      .then(setDirectAnswerQr)
+      .catch(() => {});
+  };
+
+  const lifecycleMeta = LIFECYCLE_BADGE[health.lifecycleState] || LIFECYCLE_BADGE.off;
+
   return (
-    <div className="sec-cmd min-h-dvh w-full pb-12">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#050608]/95 backdrop-blur-md border-b border-white/10 px-4 py-3">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5">
+    <div className="sec-cmd min-h-dvh w-full safe-pb pb-10">
+      {/* Compact Sticky Header */}
+      <header className="sticky top-0 z-30 bg-[#050608]/95 backdrop-blur-md border-b border-white/10 px-3 sm:px-5 py-2.5 safe-pt">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBackToHub}
-              className="p-2 rounded-xl sc-card text-zinc-300 hover:text-white"
+              className="p-2 rounded-xl sc-card text-zinc-300 hover:text-white shrink-0"
+              title="Back to Security Hub"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-zinc-100">{policy.cameraName}</span>
+                <span className="text-sm font-bold text-zinc-100 truncate">
+                  {policy.cameraName}
+                </span>
                 <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                    isCameraActive
-                      ? hardwareStatus === 'paused_contention'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                      : 'bg-zinc-800 text-zinc-400'
-                  }`}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase whitespace-nowrap ${lifecycleMeta.cls}`}
                 >
-                  {isCameraActive
-                    ? hardwareStatus === 'paused_contention'
-                      ? 'Paused (App Conflict)'
-                      : 'Live Active'
-                    : 'Standby Off'}
+                  {lifecycleMeta.label}
                 </span>
               </div>
-              <div className="text-[11px] text-zinc-400 sc-mono">
-                ID {roomId} · Offline PIN {policy.offlinePin}
+              <div className="text-[11px] text-zinc-400 sc-mono truncate">
+                ID {roomId} · {policy.allowQuickPinPairing ? `PIN ${policy.offlinePin}` : 'PIN Off'}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={onOpenVault}
-              className="px-3 py-2 rounded-xl sc-card text-xs font-semibold text-zinc-200 hover:border-amber-500/45 flex items-center gap-1.5"
+              className="px-2.5 sm:px-3 py-2 rounded-xl sc-card text-xs font-semibold text-zinc-200 hover:border-amber-500/45 flex items-center gap-1.5"
             >
-              <FolderLock className="w-3.5 h-3.5 text-amber-400" /> Vault ({health.vaultItemCount})
+              <FolderLock className="w-3.5 h-3.5 text-amber-400" />
+              <span>Vault</span>
+              <span className="sc-mono text-zinc-400">({health.vaultItemCount})</span>
             </button>
             <button
               type="button"
               onClick={onStealthBlackout}
-              className="px-3 py-2 rounded-xl sc-card text-xs font-semibold text-amber-300 flex items-center gap-1.5"
+              className="px-2.5 sm:px-3 py-2 rounded-xl sc-card text-xs font-semibold text-amber-300 flex items-center gap-1.5"
+              title="OLED Blackout Display"
             >
-              <EyeOff className="w-3.5 h-3.5" /> Stealth OLED
+              <EyeOff className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Stealth OLED</span>
             </button>
             <button
               type="button"
               onClick={onLockToClock}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
             >
-              <Clock className="w-3.5 h-3.5" /> Lock Clock
+              <Clock className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline">Clock</span>
             </button>
           </div>
         </div>
       </header>
 
-      <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-4">
-        {/* Connection Lifecycle & Relay Status Strip */}
+      <div className="max-w-6xl mx-auto p-3 sm:p-5 space-y-3.5">
+        {!caps.isSecureContext && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">HTTPS Required for Camera &amp; Encryption</div>
+              <div className="opacity-90 mt-0.5">
+                Browsers block camera hardware and encryption on plain HTTP addresses. Open via{' '}
+                <strong className="text-white">HTTPS</strong> (or <code className="sc-mono">localhost</code>).
+              </div>
+            </div>
+          </div>
+        )}
+
+        {nativeInfo?.webViewMajorVersion !== null &&
+          nativeInfo?.webViewMajorVersion !== undefined &&
+          nativeInfo.webViewMajorVersion > 0 &&
+          nativeInfo.webViewMajorVersion < 111 && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/45 flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  Outdated Android System WebView (v{nativeInfo.webViewMajorVersion})
+                </div>
+                <div className="opacity-90 mt-0.5">
+                  Android {nativeInfo.androidRelease || '7–9'} detected with an older WebView engine. Update{' '}
+                  <strong className="text-white">Android System WebView</strong> in Google Play Store for full layout, video, and QR performance.
+                </div>
+              </div>
+            </div>
+          )}
+
+        {/* Connection Lifecycle & Runtime Status Strip */}
         <div className="p-3 rounded-xl sc-panel flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-2.5 text-xs min-w-0">
             {relayConnected ? (
               <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
             ) : (
               <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
             )}
-            <div>
+            <div className="min-w-0">
               <span className="font-bold text-zinc-100">
                 {isCameraActive ? LINK_PHASE_LABEL[linkPhase] : 'Camera Standby Offline'}
               </span>
               <span className="text-zinc-400 ml-2 sc-mono text-[11px]">
-                {health.scheduleArmedNow ? '· Guard Armed' : '· Schedule Standby'}
+                {health.scheduleArmedNow ? '· Guard Armed' : '· Standby'}
                 {health.connectedMonitorsCount > 0
                   ? ` · ${health.connectedMonitorsCount} Monitor(s)`
                   : ''}
@@ -273,15 +375,17 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {isCameraActive && hardwareStatus !== 'streaming' && (
-              <button
-                type="button"
-                onClick={onForceRecoverHardware}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> Recover Lens
-              </button>
-            )}
+            {isCameraActive &&
+              hardwareStatus !== 'streaming' &&
+              hardwareStatus !== 'screen_off_native' && (
+                <button
+                  type="button"
+                  onClick={onForceRecoverHardware}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Recover Lens
+                </button>
+              )}
             {isCameraActive && !relayConnected && (
               <button
                 type="button"
@@ -294,13 +398,79 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
           </div>
         </div>
 
+        {/* Honest Platform & Screen-Off Capability Strip */}
+        {!caps.supportsScreenOffCamera ? (
+          <div className="p-3 rounded-xl sc-card border-amber-500/30 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <div className="p-1.5 rounded-lg sc-well text-zinc-400 shrink-0">
+                <Lock className="w-4 h-4 text-amber-400" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-zinc-200">
+                  <span>Screen-Off Hardware Recording</span>
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-800 border border-amber-500/35 text-[10px] font-bold uppercase text-amber-300">
+                    APK Only · Disabled in Browser
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                  Browsers pause camera hardware when locked with the side power button. Use{' '}
+                  <strong className="text-amber-300">Stealth OLED</strong> to black out the screen while keeping the camera running, or install the Android APK.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onStealthBlackout}
+              className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-1.5 shrink-0"
+            >
+              <EyeOff className="w-3.5 h-3.5" /> Stealth OLED
+            </button>
+          </div>
+        ) : (
+          <div className="p-3 rounded-xl sc-card border-emerald-500/30 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <div className="p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 shrink-0">
+                <Smartphone className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 font-semibold text-zinc-100">
+                  <span>Android Background Screen-Off Service</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      policy.allowScreenOffNativeCapture
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {policy.allowScreenOffNativeCapture ? 'Armed for Power-Button Off' : 'Disabled in Policy'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Pressing the side power button hands off cleanly to CameraGuardianService and imports MP4 clips on unlock.
+                </p>
+              </div>
+            </div>
+            {batteryUnrestricted === false && (
+              <button
+                type="button"
+                onClick={() => void onRequestBatteryExemption()}
+                className="px-3 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <BatteryCharging className="w-3.5 h-3.5" /> Allow Unrestricted Battery
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Active Incoming Intercom Speaker Notice */}
         {isCameraActive && activeTalkHolder && (
           <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/45 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200">
             <div className="flex items-center gap-2 font-semibold">
               <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse" />
               <span>
-                Incoming Intercom Audio: <strong className="text-white">{activeTalkHolder.monitorName}</strong> is speaking live on this device.
+                Incoming Intercom Audio:{' '}
+                <strong className="text-white">{activeTalkHolder.monitorName}</strong> is speaking
+                live on this device.
               </span>
             </div>
             <button
@@ -320,7 +490,8 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
               <Clock className="w-4 h-4 text-amber-400 animate-pulse" />
               <span>
                 Auto-Disguise active: Locking screen back into Bedside Clock in{' '}
-                <strong className="sc-mono text-white">{autoDisguiseCountdownSec}s</strong> while camera runs silently.
+                <strong className="sc-mono text-white">{autoDisguiseCountdownSec}s</strong> while
+                camera runs silently.
               </span>
             </div>
             <button
@@ -344,7 +515,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
           {/* LEFT COLUMN: Viewfinder + Power + Quick Hardware Controls */}
           <div className="lg:col-span-7 space-y-4">
             <div className="rounded-2xl sc-card overflow-hidden">
@@ -367,17 +538,36 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                         Autonomous Camera Ready
                       </div>
                       <div className="text-xs text-zinc-400 mt-1 max-w-sm">
-                        Works standalone with motion recording &amp; schedules or linked with trusted Monitors.
+                        Works standalone with motion recording &amp; schedules or linked with trusted
+                        Monitors.
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Privacy Shutter Active Overlay */}
+                {isCameraActive && policy.privacyMode && (
+                  <div className="absolute inset-0 bg-[#050608]/95 flex flex-col items-center justify-center gap-2.5 p-4 text-center z-10">
+                    <EyeOff className="w-7 h-7 text-amber-400" />
+                    <div className="text-xs font-bold text-zinc-100">Privacy Shutter Active</div>
+                    <p className="text-[11px] text-zinc-400 max-w-xs">
+                      Video &amp; microphone muted to all monitors while staying standby-linked.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePolicy({privacyMode: false})}
+                      className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-bold"
+                    >
+                      Resume Camera Optics
+                    </button>
                   </div>
                 )}
 
                 {/* HUD Overlay Badges */}
                 {isCameraActive && (
                   <>
-                    <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5">
-                      <span className="px-2.5 py-1 rounded-lg bg-black/75 border border-zinc-700 text-[11px] font-bold sc-mono text-zinc-200 flex items-center gap-1.5">
+                    <div className="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5 z-20">
+                      <span className="px-2 py-1 rounded-lg bg-black/75 border border-zinc-700 text-[11px] font-bold sc-mono text-zinc-200 flex items-center gap-1.5">
                         <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
                         {health.actualWidth}×{health.actualHeight} · {health.fps}fps
                       </span>
@@ -395,14 +585,24 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                             : 'Sched Standby'}
                       </span>
                       {motionDetected && (
-                        <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 text-[11px] font-extrabold uppercase">
+                        <span className="px-2 py-1 rounded-lg bg-amber-500 text-zinc-950 text-[10px] font-extrabold uppercase">
                           Motion
+                        </span>
+                      )}
+                      {soundDetected && (
+                        <span className="px-2 py-1 rounded-lg bg-amber-400 text-zinc-950 text-[10px] font-extrabold uppercase">
+                          Sound
+                        </span>
+                      )}
+                      {tamperDetected && (
+                        <span className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-extrabold uppercase">
+                          Tamper
                         </span>
                       )}
                     </div>
 
                     {isRecording && (
-                      <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold sc-mono flex items-center gap-1.5 shadow-lg">
+                      <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold sc-mono flex items-center gap-1.5 shadow-lg z-20">
                         <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
                         REC {recordingDurationSec}s
                         {postMotionRemainingSec !== null && ` (+${postMotionRemainingSec}s)`}
@@ -413,8 +613,8 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
               </div>
 
               {/* Camera Master Power + Below-Feed Quick Controls */}
-              <div className="p-4 space-y-3 bg-[#0a0c10]">
-                <div className="flex flex-wrap items-center gap-2.5">
+              <div className="p-3.5 sm:p-4 space-y-3 bg-[#0a0c10]">
+                <div className="flex flex-wrap items-center gap-2">
                   {!isCameraActive ? (
                     <button
                       type="button"
@@ -423,10 +623,36 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                     >
                       <Play className="w-4 h-4 fill-current" /> Turn On Camera Unit
                     </button>
+                  ) : confirmStopRec ? (
+                    <div className="flex-1 min-w-[200px] flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmStopRec(false);
+                          void onStopCamera();
+                        }}
+                        className="flex-1 h-11 rounded-xl bg-rose-600 text-white text-xs font-extrabold uppercase tracking-wider px-3"
+                      >
+                        Stop Recording &amp; Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmStopRec(false)}
+                        className="h-11 px-3 rounded-xl sc-panel text-xs font-semibold text-zinc-200"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void onStopCamera()}
+                      onClick={() => {
+                        if (isRecording) {
+                          setConfirmStopRec(true);
+                        } else {
+                          void onStopCamera();
+                        }
+                      }}
                       className="flex-1 min-w-[180px] h-11 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-rose-300 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" /> Turn Off Camera Unit
@@ -437,7 +663,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                     type="button"
                     disabled={!isCameraActive}
                     onClick={() => void onToggleManualRec()}
-                    className={`px-4 h-11 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                    className={`px-3.5 h-11 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
                       !isCameraActive
                         ? 'sc-btn-shadow-off'
                         : isRecording
@@ -445,25 +671,25 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                           : 'sc-panel hover:border-amber-500/45 text-zinc-200'
                     }`}
                   >
-                    <Radio className="w-3.5 h-3.5" /> {isRecording ? 'Stop Rec' : 'Record Local'}
+                    <Radio className="w-3.5 h-3.5" /> {isRecording ? 'Stop Rec' : 'Record'}
                   </button>
 
                   <button
                     type="button"
                     disabled={!isCameraActive}
                     onClick={() => void onCaptureSnapshot()}
-                    className={`px-4 h-11 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+                    className={`px-3.5 h-11 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
                       !isCameraActive
                         ? 'sc-btn-shadow-off'
                         : 'sc-panel hover:border-amber-500/45 text-zinc-200'
                     }`}
                   >
-                    <Camera className="w-3.5 h-3.5 text-amber-400" /> Snapshot
+                    <Camera className="w-3.5 h-3.5 text-amber-400" /> Snap
                   </button>
                 </div>
 
-                {/* Quick Hardware Row (Always visible, Shadow Black when offline) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {/* Quick Hardware Row */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
                     disabled={!isCameraActive}
@@ -472,21 +698,21 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                         lens: policy.lens === 'environment' ? 'user' : 'environment',
                       })
                     }
-                    className={`h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    className={`h-11 rounded-xl px-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${
                       !isCameraActive
                         ? 'sc-btn-shadow-off'
                         : 'sc-panel hover:border-white/25 text-zinc-200'
                     }`}
                   >
-                    <SwitchCamera className="w-3.5 h-3.5 text-amber-400" />{' '}
-                    {policy.lens === 'environment' ? 'Rear Lens' : 'Front Lens'}
+                    <SwitchCamera className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">{policy.lens === 'environment' ? 'Rear Lens' : 'Front Lens'}</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={!isCameraActive || !health.hasTorch}
                     onClick={() => void onToggleTorch()}
-                    className={`h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    className={`h-11 rounded-xl px-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${
                       !isCameraActive || !health.hasTorch
                         ? 'sc-btn-shadow-off'
                         : torchOn
@@ -494,24 +720,25 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                           : 'sc-panel text-zinc-200'
                     }`}
                   >
-                    <Flashlight className="w-3.5 h-3.5" /> Torch {torchOn ? 'On' : 'Off'}
+                    <Flashlight className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Torch {torchOn ? 'On' : 'Off'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onUpdatePolicy({micEnabled: !policy.micEnabled})}
-                    className={`h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    className={`h-11 rounded-xl px-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${
                       policy.micEnabled
                         ? 'bg-emerald-500/20 border border-emerald-400/45 text-emerald-300'
                         : 'sc-btn-shadow-off'
                     }`}
                   >
                     {policy.micEnabled ? (
-                      <Mic className="w-3.5 h-3.5" />
+                      <Mic className="w-3.5 h-3.5 shrink-0" />
                     ) : (
-                      <MicOff className="w-3.5 h-3.5" />
+                      <MicOff className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    Mic {policy.micEnabled ? 'On' : 'Off'}
+                    <span className="truncate">Mic {policy.micEnabled ? 'On' : 'Off'}</span>
                   </button>
 
                   <button
@@ -521,14 +748,31 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                         nightBoost: policy.nightBoost === 'auto' ? 'off' : 'auto',
                       })
                     }
-                    className={`h-10 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                    className={`h-11 rounded-xl px-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${
                       policy.nightBoost === 'auto'
                         ? 'bg-amber-500/20 border border-amber-500/45 text-amber-300'
                         : 'sc-btn-shadow-off'
                     }`}
                   >
-                    <MoonStar className="w-3.5 h-3.5" /> Low-Light{' '}
-                    {policy.nightBoost === 'auto' ? 'Auto' : 'Off'}
+                    <MoonStar className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Night {policy.nightBoost === 'auto' ? 'Auto' : 'Off'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdatePolicy({privacyMode: !policy.privacyMode})}
+                    className={`col-span-2 sm:col-span-1 h-11 rounded-xl px-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                      policy.privacyMode
+                        ? 'bg-amber-500 text-zinc-950 font-bold'
+                        : 'sc-panel text-zinc-200 hover:border-white/25'
+                    }`}
+                  >
+                    {policy.privacyMode ? (
+                      <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">{policy.privacyMode ? 'Privacy On' : 'Privacy'}</span>
                   </button>
                 </div>
 
@@ -547,7 +791,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                 <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
                   <BatteryCharging className="w-3 h-3 text-emerald-400" /> Battery
                 </div>
-                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5">
+                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5 tabular-nums">
                   {health.batteryPct !== null ? `${health.batteryPct}%` : 'AC / Web'}{' '}
                   {health.isCharging ? '⚡' : ''}
                 </div>
@@ -556,16 +800,16 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                 <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
                   <HardDrive className="w-3 h-3 text-amber-400" /> Vault Usage
                 </div>
-                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5">
+                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5 tabular-nums">
                   {health.storageUsedMB} MB ({health.vaultItemCount} files)
                 </div>
               </div>
               <div>
                 <div className="text-[10px] uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-                  <Activity className="w-3 h-3 text-amber-400" /> Monitors Linked
+                  <Activity className="w-3 h-3 text-amber-400" /> Monitors
                 </div>
-                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5">
-                  {health.connectedMonitorsCount} Active
+                <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5 tabular-nums">
+                  {health.connectedMonitorsCount} Linked
                 </div>
               </div>
               <div>
@@ -573,19 +817,55 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                   <ShieldCheck className="w-3 h-3 text-emerald-400" /> Runtime
                 </div>
                 <div className="text-sm font-bold sc-mono text-zinc-100 mt-0.5">
-                  {health.runtime === 'apk' ? 'Android APK' : 'Browser'}
+                  {caps.runtime === 'apk' ? 'Android APK' : 'Browser'}
                 </div>
               </div>
             </div>
+
+            {/* On-Device Recent Security Activity Log */}
+            {securityEvents.length > 0 && (
+              <div className="p-4 rounded-2xl sc-panel space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                  Recent Camera Activity ({securityEvents.length})
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  {securityEvents.slice(0, 12).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg sc-well text-[11px]"
+                    >
+                      <span
+                        className={`font-medium truncate ${
+                          ev.kind === 'theft' || ev.kind === 'tamper'
+                            ? 'text-rose-300'
+                            : ev.kind === 'motion' || ev.kind === 'sound'
+                              ? 'text-amber-300'
+                              : 'text-zinc-200'
+                        }`}
+                      >
+                        {ev.message}
+                      </span>
+                      <span className="text-[10px] sc-mono text-zinc-500 shrink-0 tabular-nums">
+                        {new Date(ev.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* RIGHT COLUMN: Single Policy & Zones Tab + PIN & Pairing Tab */}
+          {/* RIGHT COLUMN: Policy & Zones | Pair Monitor */}
           <div className="lg:col-span-5 space-y-4">
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl sc-well">
               {(
                 [
                   {id: 'policy', label: 'Policy & Zones'},
-                  {id: 'pairing', label: 'PIN & Pairing'},
+                  {id: 'pairing', label: 'Pair Monitor'},
                 ] as const
               ).map((t) => (
                 <button
@@ -605,40 +885,57 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
 
             {activeTab === 'pairing' && (
               <div className="space-y-4">
+                {/* Quick Connect (QR + 6-Digit PIN + ID/Key) */}
                 <div className="p-4 rounded-2xl sc-card space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                        Offline 6-Digit PIN &amp; QR Pairing
+                        Quick Connect (Wi-Fi / Mobile Data)
                       </div>
                       <p className="text-[11px] text-zinc-400 mt-0.5">
-                        Enter PIN or scan QR on any Monitor device. Saved monitors auto-reconnect even months later.
+                        Scan this QR or enter the 6-digit PIN on any Monitor device. Auto-upgrades to local LAN P2P when on the same Wi-Fi.
                       </p>
                     </div>
                     <QrCode className="w-5 h-5 text-amber-400 shrink-0" />
                   </div>
 
-                  {/* Large 6-digit Offline PIN Display */}
-                  <div className="p-3.5 rounded-xl sc-well flex items-center justify-between">
+                  {/* Unified 6-Digit Connect PIN Box */}
+                  <div className="p-3.5 rounded-xl sc-well flex items-center justify-between gap-2">
                     <div>
                       <div className="text-[10px] uppercase tracking-wider text-zinc-400">
-                        Offline Pair PIN
+                        Quick Connect PIN
                       </div>
                       <div className="text-2xl font-extrabold sc-mono tracking-[0.25em] text-amber-300 mt-0.5">
-                        {policy.offlinePin}
+                        {policy.allowQuickPinPairing ? policy.offlinePin : 'OFF'}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdatePolicy({
-                          offlinePin: String(Math.floor(100000 + Math.random() * 899999)),
-                        })
-                      }
-                      className="px-3 py-2 rounded-lg sc-panel text-xs font-semibold text-zinc-200 flex items-center gap-1.5 hover:border-amber-500/45"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> New PIN
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePolicy({allowQuickPinPairing: !policy.allowQuickPinPairing})
+                        }
+                        className={`px-2.5 py-2 rounded-lg text-[11px] font-semibold border ${
+                          policy.allowQuickPinPairing
+                            ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                            : 'sc-panel text-zinc-400'
+                        }`}
+                      >
+                        {policy.allowQuickPinPairing ? 'Enabled' : 'Disabled'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!policy.allowQuickPinPairing}
+                        onClick={() =>
+                          onUpdatePolicy({
+                            offlinePin: String(Math.floor(100000 + Math.random() * 899999)),
+                          })
+                        }
+                        className="px-3 py-2 rounded-lg sc-panel text-xs font-semibold text-zinc-200 flex items-center gap-1.5 hover:border-amber-500/45 disabled:opacity-40"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> New
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-col sm:flex-row items-center gap-4">
@@ -651,7 +948,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                     )}
                     <div className="w-full space-y-2 text-xs">
                       <div className="p-2.5 rounded-xl sc-well">
-                        <div className="text-[10px] text-zinc-400 uppercase">Relay Camera ID</div>
+                        <div className="text-[10px] text-zinc-400 uppercase">Camera ID</div>
                         <div className="sc-mono font-bold text-zinc-100">{roomId}</div>
                       </div>
                       <div className="p-2.5 rounded-xl sc-well">
@@ -672,6 +969,79 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                   </div>
                 </div>
 
+                {/* Direct Offline (Zero Internet / Hotspot) Handshake */}
+                {onAcceptDirectQrOffer && (
+                  <div className="p-4 rounded-2xl sc-panel space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                          Offline Direct (Zero Internet / Hotspot)
+                        </div>
+                        <p className="text-[11px] text-zinc-400 mt-0.5">
+                          On Monitor choose <strong>Offline Direct</strong>, then scan its Offer QR here and show the generated Answer QR back to the Monitor.
+                        </p>
+                      </div>
+                      <WifiOff className="w-5 h-5 text-emerald-400 shrink-0" />
+                    </div>
+
+                    <QrCameraScanner
+                      buttonLabel={
+                        isCameraActive
+                          ? 'Scan Monitor Offer QR'
+                          : 'Turn On Camera Unit First to Scan Offer'
+                      }
+                      onScan={async (rawToken) => {
+                        setDirectOfferInput(rawToken);
+                        await handleDirectOfferToken(rawToken);
+                      }}
+                    />
+
+                    <textarea
+                      rows={2}
+                      value={directOfferInput}
+                      onChange={(e) => setDirectOfferInput(e.target.value)}
+                      placeholder="Or paste Monitor Direct Offer code (CC2O:...)"
+                      className="w-full px-3 py-2 rounded-xl sc-well text-[11px] sc-mono text-zinc-200 placeholder:text-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={!isCameraActive || !directOfferInput.trim() || directBusy}
+                      onClick={() => void handleDirectOfferToken(directOfferInput)}
+                      className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/45 text-emerald-300 text-xs font-bold disabled:opacity-45"
+                    >
+                      {directBusy
+                        ? 'Processing Offer...'
+                        : isCameraActive
+                          ? 'Generate Direct Answer QR'
+                          : 'Turn On Camera Unit First'}
+                    </button>
+
+                    {directErr && <div className="text-[11px] text-rose-400">{directErr}</div>}
+
+                    {directAnswerOut && (
+                      <div className="flex flex-col sm:flex-row items-center gap-3 p-3 rounded-xl sc-well">
+                        {directAnswerQr && (
+                          <img
+                            src={directAnswerQr}
+                            alt="Answer QR"
+                            className="w-32 h-32 rounded-lg shrink-0"
+                          />
+                        )}
+                        <div className="space-y-2 text-[11px] text-zinc-300 text-center sm:text-left">
+                          <div>Show this Answer QR to your Monitor device&apos;s Step 2 scanner.</div>
+                          <button
+                            type="button"
+                            onClick={() => void copyTextSafely(directAnswerOut)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Copy className="w-3 h-3" /> Copy Answer Text
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Trusted Monitors List */}
                 <div className="p-4 rounded-2xl sc-panel space-y-3">
                   <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
@@ -679,7 +1049,8 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                   </div>
                   {trustedMonitors.length === 0 ? (
                     <div className="text-xs text-zinc-500">
-                      No monitors paired yet. Any monitor connecting with your PIN/QR is saved here for instant future reconnects.
+                      No monitors paired yet. Any monitor connecting with your QR/PIN is saved
+                      here for instant future reconnects.
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -699,7 +1070,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onRevokeMonitor(m.monitorId, !m.revoked)}
-                              className={`p-1.5 rounded-lg border text-xs ${
+                              className={`p-2 rounded-lg border text-xs ${
                                 m.revoked
                                   ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
                                   : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
@@ -712,79 +1083,42 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                                 <UserX className="w-3.5 h-3.5" />
                               )}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteMonitor(m.monitorId)}
-                              className="p-1.5 rounded-lg sc-panel text-zinc-400 hover:text-rose-400"
-                              title="Remove completely"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteMonitorId === m.monitorId ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteMonitorId(null);
+                                    onDeleteMonitor(m.monitorId);
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg bg-rose-600 text-white text-[10px] font-bold"
+                                >
+                                  Remove?
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteMonitorId(null)}
+                                  className="px-2 py-1.5 rounded-lg sc-panel text-[10px] text-zinc-300"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMonitorId(m.monitorId)}
+                                className="p-2 rounded-lg sc-panel text-zinc-400 hover:text-rose-400"
+                                title="Remove completely"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
-
-                {/* Zero-Server Hotspot P2P Responder */}
-                {onAcceptDirectQrOffer && (
-                  <div className="p-4 rounded-2xl sc-panel space-y-2.5">
-                    <div className="text-xs font-bold uppercase tracking-wider text-amber-400">
-                      Zero-Server Direct Hotspot Handshake
-                    </div>
-                    <p className="text-[11px] text-zinc-400">
-                      Connect with zero relay/internet by pasting a Direct Offer generated on Monitor.
-                    </p>
-                    <textarea
-                      rows={2}
-                      value={directOfferInput}
-                      onChange={(e) => setDirectOfferInput(e.target.value)}
-                      placeholder='Paste Monitor Direct Offer {"k":"cc_direct_offer",...}'
-                      className="w-full px-3 py-2 rounded-xl sc-well text-[11px] sc-mono text-zinc-200"
-                    />
-                    <button
-                      type="button"
-                      disabled={!isCameraActive || !directOfferInput.trim()}
-                      onClick={async () => {
-                        setDirectErr('');
-                        const res = await onAcceptDirectQrOffer(directOfferInput);
-                        if (!res.ok || !res.answerPayload) {
-                          setDirectErr(res.error || 'Offer failed');
-                          return;
-                        }
-                        setDirectAnswerOut(res.answerPayload);
-                        QRCode.toDataURL(res.answerPayload, {
-                          width: 220,
-                          margin: 1,
-                          color: {dark: '#f4f4f5', light: '#0a0c10'},
-                        })
-                          .then(setDirectAnswerQr)
-                          .catch(() => {});
-                      }}
-                      className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/45 text-emerald-300 text-xs font-bold disabled:opacity-45"
-                    >
-                      {isCameraActive
-                        ? 'Generate Direct Answer QR'
-                        : 'Turn On Camera Unit First'}
-                    </button>
-                    {directErr && <div className="text-[11px] text-rose-400">{directErr}</div>}
-                    {directAnswerOut && (
-                      <div className="flex items-center gap-3 p-2.5 rounded-xl sc-well">
-                        {directAnswerQr && (
-                          <img src={directAnswerQr} alt="Answer QR" className="w-24 h-24 rounded-lg" />
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void navigator.clipboard?.writeText(directAnswerOut)}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-bold"
-                        >
-                          Copy Answer Payload
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 
@@ -818,6 +1152,7 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                 </div>
                 <PolicyForm
                   policy={policy}
+                  targetRuntime={caps.runtime}
                   onPatch={onUpdatePolicy}
                   onOpenZones={() => setShowZones(true)}
                 />

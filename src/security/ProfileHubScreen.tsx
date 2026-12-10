@@ -1,8 +1,10 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   Camera,
+  Check,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   FolderLock,
   KeyRound,
@@ -14,8 +16,19 @@ import {
   Upload,
 } from 'lucide-react';
 import {AppScreenMode} from '../core/types';
-import {getRuntimeLabel} from '../core/platform';
-import {exportTrustedKeyringJson, importTrustedKeyringJson, resolveRelayHttpBase} from '../core/relayConfig';
+import {
+  copyTextSafely,
+  getNativeCapabilitiesSnapshot,
+  getRuntimeLabel,
+  NativeCapabilitiesSnapshot,
+  saveBackupFilePortable,
+} from '../core/platform';
+import {
+  exportFullDeviceBackupJson,
+  exportTrustedKeyringJson,
+  importFullDeviceBackupJson,
+  resolveRelayHttpBase,
+} from '../core/relayConfig';
 import {PWAInstallButton} from '../components/PWAInstallButton';
 import {RelaySettingsModal} from './RelaySettingsModal';
 
@@ -45,33 +58,91 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
   const runtime = getRuntimeLabel();
   const [relayModalOpen, setRelayModalOpen] = useState(false);
   const [keyringMsg, setKeyringMsg] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [includeVaultMedia, setIncludeVaultMedia] = useState(true);
+  const [keysCopied, setKeysCopied] = useState(false);
+  const [pasteMode, setPasteMode] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [nativeCaps, setNativeCaps] = useState<NativeCapabilitiesSnapshot | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const downloadBackup = () => {
-    const json = exportTrustedKeyringJson();
-    const blob = new Blob([json], {type: 'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `chronocam-trusted-keyring-${cameraRoomId}.json`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-    setKeyringMsg('Trusted keyring exported.');
-    window.setTimeout(() => setKeyringMsg(null), 3000);
+  useEffect(() => {
+    if (runtime !== 'apk') return;
+    let active = true;
+    void getNativeCapabilitiesSnapshot().then((caps) => {
+      if (active && caps) setNativeCaps(caps);
+    });
+    return () => {
+      active = false;
+    };
+  }, [runtime]);
+
+  const downloadBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      const {json, stats} = await exportFullDeviceBackupJson({
+        includeVaultMedia,
+      });
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `chronocam-backup-${cameraRoomId}-${stamp}.json`;
+      const saved = await saveBackupFilePortable(fileName, json);
+      if (saved.ok) {
+        setKeyringMsg(
+          `Saved ${stats.keysCount} settings${
+            includeVaultMedia ? ` + ${stats.vaultItemsCount} Vault items` : ''
+          }${saved.location ? ` (${saved.location})` : ''}.`
+        );
+      } else {
+        setKeyringMsg('File save blocked — tap Copy Keys to save keys as text.');
+      }
+      window.setTimeout(() => setKeyringMsg(null), 5500);
+    } catch {
+      setKeyringMsg('Could not create full backup. Try disabling Vault media or Copy Keys.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleCopyKeys = async () => {
+    const ok = await copyTextSafely(exportTrustedKeyringJson());
+    if (ok) {
+      setKeysCopied(true);
+      setKeyringMsg('Trusted keys & pairing settings copied to clipboard.');
+      window.setTimeout(() => {
+        setKeysCopied(false);
+        setKeyringMsg(null);
+      }, 3000);
+    } else {
+      setKeyringMsg('Clipboard unavailable on this browser.');
+    }
+  };
+
+  const applyImportedText = async (text: string) => {
+    setBackupBusy(true);
+    try {
+      const res = await importFullDeviceBackupJson(text);
+      if (res.ok) {
+        setKeyringMsg(
+          `Restored ${res.restoredKeys} settings${
+            res.restoredVaultItems > 0 ? ` & ${res.restoredVaultItems} Vault items` : ''
+          }. Reloading...`
+        );
+        window.setTimeout(() => window.location.reload(), 1000);
+      } else {
+        setKeyringMsg(res.error || 'Import failed');
+      }
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const res = importTrustedKeyringJson(text);
-    setKeyringMsg(
-      res.ok ? 'Keyring imported. Reloading trusted devices...' : res.error || 'Import failed'
-    );
     e.target.value = '';
-    if (res.ok) {
-      window.setTimeout(() => window.location.reload(), 900);
-    }
+    await applyImportedText(text);
   };
 
   return (
@@ -87,11 +158,20 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-100">
                 Security Control Area
               </h1>
-              <div className="flex items-center gap-2 text-xs text-zinc-400 mt-0.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 mt-0.5">
                 <Smartphone className="w-3.5 h-3.5 text-amber-400" />
                 <span>{runtime === 'apk' ? 'Native Android APK' : 'Protected Web Console'}</span>
                 <span className="text-zinc-600">·</span>
                 <span className="sc-mono text-zinc-300">Unit #{cameraRoomId}</span>
+                {nativeCaps?.appVersionName && (
+                  <>
+                    <span className="text-zinc-600">·</span>
+                    <span className="sc-mono text-emerald-300">
+                      v{nativeCaps.appVersionName}
+                      {nativeCaps.appVersionCode ? ` (${nativeCaps.appVersionCode})` : ''}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -204,23 +284,36 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
 
           <div className="p-4 rounded-2xl sc-panel flex flex-col justify-between gap-2.5">
             <div>
-              <div className="text-sm font-bold text-zinc-100">Trusted Keys Backup</div>
-              <div className="text-xs text-zinc-400">
-                Preserve paired cameras &amp; keys across APK updates
+              <div className="text-sm font-bold text-zinc-100">Full App Backup &amp; Restore</div>
+              <div className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                Saves paired devices, PIN, settings &amp; Vault media. Future signed APKs update
+                in-place without uninstalling.
               </div>
+              <label className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeVaultMedia}
+                  onChange={(e) => setIncludeVaultMedia(e.target.checked)}
+                  className="accent-amber-500 rounded"
+                />
+                <span>Include Vault clips &amp; snapshots</span>
+              </label>
             </div>
+
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={downloadBackup}
-                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-amber-300 flex items-center justify-center gap-1"
+                disabled={backupBusy}
+                onClick={() => void downloadBackup()}
+                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-amber-300 flex items-center justify-center gap-1 disabled:opacity-50"
               >
-                <Download className="w-3.5 h-3.5" /> Export
+                <Download className="w-3.5 h-3.5" /> {backupBusy ? 'Working...' : 'Export'}
               </button>
               <button
                 type="button"
+                disabled={backupBusy}
                 onClick={() => fileInputRef.current?.click()}
-                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-emerald-300 flex items-center justify-center gap-1"
+                className="flex-1 py-1.5 px-2.5 rounded-lg sc-card text-[11px] font-semibold text-emerald-300 flex items-center justify-center gap-1 disabled:opacity-50"
               >
                 <Upload className="w-3.5 h-3.5" /> Restore
               </button>
@@ -232,7 +325,50 @@ export const ProfileHubScreen: React.FC<ProfileHubScreenProps> = ({
                 className="hidden"
               />
             </div>
-            {keyringMsg && <div className="text-[11px] text-amber-300">{keyringMsg}</div>}
+
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <button
+                type="button"
+                onClick={() => void handleCopyKeys()}
+                className="text-zinc-400 hover:text-amber-300 inline-flex items-center gap-1"
+              >
+                {keysCopied ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                <span>{keysCopied ? 'Keys Copied' : 'Copy Keys Text'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPasteMode((v) => !v)}
+                className="text-zinc-400 hover:text-emerald-300"
+              >
+                {pasteMode ? 'Hide Paste Box' : 'Paste Backup JSON'}
+              </button>
+            </div>
+
+            {pasteMode && (
+              <div className="space-y-1.5 pt-1">
+                <textarea
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  rows={2}
+                  placeholder="Paste exported JSON backup text here..."
+                  className="w-full rounded-lg sc-well px-2.5 py-1.5 text-[11px] text-zinc-200 sc-mono"
+                />
+                <button
+                  type="button"
+                  disabled={!pasteText.trim() || backupBusy}
+                  onClick={() => void applyImportedText(pasteText)}
+                  className="w-full py-1.5 rounded-lg bg-emerald-500 text-zinc-950 text-[11px] font-bold disabled:opacity-45"
+                >
+                  Apply Pasted Backup
+                </button>
+              </div>
+            )}
+
+            {keyringMsg && <div className="text-[11px] text-amber-300 leading-snug">{keyringMsg}</div>}
           </div>
 
           <div className="p-4 rounded-2xl sc-panel flex items-center justify-between gap-3">

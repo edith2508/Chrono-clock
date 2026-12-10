@@ -73,6 +73,7 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
 
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [isBlackoutMode, setIsBlackoutMode] = useState(false);
+  const [manualDimMode, setManualDimMode] = useState(false);
 
   useEffect(() => {
     if (forceBlackoutSignal) {
@@ -432,14 +433,15 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
 
   const displayBrightness = isBlackoutMode
     ? 0.02
-    : isAutoDimmed || inBedtimeWindow
-      ? Math.min(0.16, oledBrightness)
+    : manualDimMode || isAutoDimmed || inBedtimeWindow
+      ? Math.min(0.14, oledBrightness)
       : oledBrightness;
 
   const lastTapRef = useRef<number>(0);
   const handleBlackoutScreenClick = () => {
     const now = Date.now();
     if (now - lastTapRef.current < 350) {
+      handleTouchEnd();
       setIsBlackoutMode(false);
     }
     lastTapRef.current = now;
@@ -514,13 +516,13 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
             </span>
             <button
               onClick={() => updateSetting('is24Hour', !is24Hour)}
-              className="px-2 py-0.5 rounded-md bg-zinc-900 border border-zinc-800 text-[11px] font-mono font-medium text-zinc-400 hover:text-white transition"
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono font-medium text-zinc-400 hover:text-white transition whitespace-nowrap"
             >
               {is24Hour ? '24H' : '12H'}
             </button>
             <button
               onClick={cycleOrientation}
-              className={`flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono transition ${
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono transition whitespace-nowrap ${
                 clockOrientation !== 'auto'
                   ? 'bg-zinc-900 border-amber-500/40 text-amber-300'
                   : 'bg-black border-zinc-900 text-zinc-500 hover:text-white'
@@ -538,7 +540,7 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
               activeTab !== 'stopwatch' && (
                 <button
                   onClick={() => setActiveTab(clockEngine.isTimerRunning ? 'timer' : 'stopwatch')}
-                  className="px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300 tabular-nums"
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-mono text-amber-300 tabular-nums"
                   title="Jump to active Timer / Stopwatch"
                 >
                   {clockEngine.isTimerRunning
@@ -582,9 +584,13 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
             </button>
 
             <button
-              onClick={() => setIsBlackoutMode(true)}
-              className="p-2 rounded-lg bg-black border border-zinc-900 text-zinc-600 hover:text-amber-400 transition-colors"
-              title="Nightstand Dim (Battery Saver)"
+              onClick={() => setManualDimMode((d) => !d)}
+              className={`p-2 rounded-lg border transition-colors ${
+                manualDimMode
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                  : 'bg-black border-zinc-900 text-zinc-600 hover:text-amber-400'
+              }`}
+              title={manualDimMode ? 'Restore Clock Brightness' : 'Nightstand Soft Dim (Battery Saver)'}
             >
               <Moon className="w-4 h-4" />
             </button>

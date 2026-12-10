@@ -96,6 +96,16 @@ export function playMotionBeep(): void {
   playTone(1480, 0.08, 0.08, 'sine');
 }
 
+export function playPttCue(active: boolean): void {
+  if (active) {
+    playTone(980, 0.055, 0.075, 'sine', 0);
+    playTone(1320, 0.06, 0.075, 'sine', 0.055);
+  } else {
+    playTone(1180, 0.05, 0.06, 'sine', 0);
+    playTone(790, 0.065, 0.055, 'sine', 0.045);
+  }
+}
+
 let sirenIntervalId: number | null = null;
 let sirenRunning = false;
 

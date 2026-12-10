@@ -1,5 +1,5 @@
-import React, {useRef, useState} from 'react';
-import {EyeOff, Plus, Scan, Trash2} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {EyeOff, Plus, Scan, Trash2, X} from 'lucide-react';
 import {NormalizedBox} from '../core/types';
 
 interface ZoneMaskEditorProps {
@@ -23,6 +23,14 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
   const [draft, setDraft] = useState<{x: number; y: number; w: number; h: number} | null>(null);
   const startPtRef = useRef<{x: number; y: number} | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const getRel = (clientX: number, clientY: number) => {
     const el = canvasBoxRef.current;
@@ -72,15 +80,30 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 sec-cmd bg-black/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 sec-cmd bg-black/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-3xl rounded-2xl sc-card p-5 my-auto space-y-4">
-        <div>
-          <h3 className="text-base font-bold text-zinc-100">
-            Motion Detection Zones &amp; Privacy Masks
-          </h3>
-          <p className="text-xs text-zinc-400">
-            Drag directly across the preview frame to draw zones or blackout privacy masks. Transforms auto-sync when camera rotates.
-          </p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-zinc-100">
+              Motion Detection Zones &amp; Privacy Masks
+            </h3>
+            <p className="text-xs text-zinc-400">
+              Drag directly across the preview frame to draw zones or blackout privacy masks. Transforms auto-sync when camera rotates.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg sc-well text-zinc-400 hover:text-white shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Tool Switcher */}
@@ -124,6 +147,9 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
         <div
           ref={canvasBoxRef}
           onPointerDown={(e) => {
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {}
             const pt = getRel(e.clientX, e.clientY);
             startPtRef.current = pt;
             setDraft({x: pt.x, y: pt.y, w: 0, h: 0});
@@ -140,7 +166,18 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
               h: Math.abs(cur.y - sy),
             });
           }}
-          onPointerUp={commitDraft}
+          onPointerUp={(e) => {
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {}
+            commitDraft();
+          }}
+          onPointerCancel={() => {
+            setDraft(null);
+            startPtRef.current = null;
+          }}
           className="relative w-full aspect-video rounded-xl overflow-hidden bg-[#050608] border border-white/10 touch-none cursor-crosshair"
         >
           {stream ? (
@@ -159,39 +196,43 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
             </div>
           )}
 
-          {zones.map((z) => (
-            <div
-              key={z.id}
-              style={{
-                left: `${z.x * 100}%`,
-                top: `${z.y * 100}%`,
-                width: `${z.w * 100}%`,
-                height: `${z.h * 100}%`,
-              }}
-              className="absolute border-2 border-emerald-400 bg-emerald-400/15 pointer-events-none flex items-start justify-between p-1"
-            >
-              <span className="px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-semibold text-emerald-300">
-                {z.label}
-              </span>
-            </div>
-          ))}
+          {zones
+            .filter((z) => z.enabled !== false)
+            .map((z) => (
+              <div
+                key={z.id}
+                style={{
+                  left: `${z.x * 100}%`,
+                  top: `${z.y * 100}%`,
+                  width: `${z.w * 100}%`,
+                  height: `${z.h * 100}%`,
+                }}
+                className="absolute border-2 border-emerald-400 bg-emerald-400/15 pointer-events-none flex items-start justify-between p-1"
+              >
+                <span className="px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-semibold text-emerald-300">
+                  {z.label}
+                </span>
+              </div>
+            ))}
 
-          {masks.map((m) => (
-            <div
-              key={m.id}
-              style={{
-                left: `${m.x * 100}%`,
-                top: `${m.y * 100}%`,
-                width: `${m.w * 100}%`,
-                height: `${m.h * 100}%`,
-              }}
-              className="absolute border-2 border-amber-400 bg-black/85 pointer-events-none p-1"
-            >
-              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] font-semibold text-amber-300">
-                {m.label} (Masked)
-              </span>
-            </div>
-          ))}
+          {masks
+            .filter((m) => m.enabled !== false)
+            .map((m) => (
+              <div
+                key={m.id}
+                style={{
+                  left: `${m.x * 100}%`,
+                  top: `${m.y * 100}%`,
+                  width: `${m.w * 100}%`,
+                  height: `${m.h * 100}%`,
+                }}
+                className="absolute border-2 border-amber-400 bg-black/85 pointer-events-none p-1"
+              >
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-[10px] font-semibold text-amber-300">
+                  {m.label} (Masked)
+                </span>
+              </div>
+            ))}
 
           {draft && (
             <div
@@ -219,13 +260,31 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
             {zones.map((z) => (
               <div
                 key={z.id}
-                className="flex items-center justify-between px-3 py-2 rounded-lg sc-panel text-xs"
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg sc-panel text-xs"
               >
-                <span className="text-zinc-200">{z.label}</span>
+                <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={z.enabled !== false}
+                    onChange={(e) =>
+                      setZones((prev) =>
+                        prev.map((i) => (i.id === z.id ? {...i, enabled: e.target.checked} : i))
+                      )
+                    }
+                    className="w-3.5 h-3.5 accent-emerald-500 shrink-0"
+                  />
+                  <span
+                    className={`truncate ${
+                      z.enabled !== false ? 'text-zinc-200' : 'text-zinc-500 line-through'
+                    }`}
+                  >
+                    {z.label}
+                  </span>
+                </label>
                 <button
                   type="button"
                   onClick={() => setZones((prev) => prev.filter((i) => i.id !== z.id))}
-                  className="text-zinc-400 hover:text-rose-400"
+                  className="p-1 text-zinc-400 hover:text-rose-400"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -242,13 +301,31 @@ export const ZoneMaskEditor: React.FC<ZoneMaskEditorProps> = ({
             {masks.map((m) => (
               <div
                 key={m.id}
-                className="flex items-center justify-between px-3 py-2 rounded-lg sc-panel text-xs"
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg sc-panel text-xs"
               >
-                <span className="text-zinc-200">{m.label}</span>
+                <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={m.enabled !== false}
+                    onChange={(e) =>
+                      setMasks((prev) =>
+                        prev.map((i) => (i.id === m.id ? {...i, enabled: e.target.checked} : i))
+                      )
+                    }
+                    className="w-3.5 h-3.5 accent-amber-500 shrink-0"
+                  />
+                  <span
+                    className={`truncate ${
+                      m.enabled !== false ? 'text-zinc-200' : 'text-zinc-500 line-through'
+                    }`}
+                  >
+                    {m.label}
+                  </span>
+                </label>
                 <button
                   type="button"
                   onClick={() => setMasks((prev) => prev.filter((i) => i.id !== m.id))}
-                  className="text-zinc-400 hover:text-rose-400"
+                  className="p-1 text-zinc-400 hover:text-rose-400"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

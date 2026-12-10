@@ -8,12 +8,14 @@ import {
   SecurityQuality,
   SensitivityLevel,
 } from '../core/types';
+import {getPlatformCapabilities} from '../core/platform';
 import {transformNormalizedRects} from '../services/rectTransform';
 import {NormalizedRect, StreamRotation} from '../types';
 
 interface PolicyFormProps {
   policy: CameraPolicy;
   disabled?: boolean;
+  targetRuntime?: 'apk' | 'browser';
   onPatch: (patch: Partial<CameraPolicy>) => void;
   onOpenZones?: () => void;
 }
@@ -61,9 +63,12 @@ function remapZonesAndMasks(
 export const PolicyForm: React.FC<PolicyFormProps> = ({
   policy,
   disabled = false,
+  targetRuntime,
   onPatch,
   onOpenZones,
 }) => {
+  const localCaps = getPlatformCapabilities();
+  const isTargetApk = targetRuntime ? targetRuntime === 'apk' : localCaps.supportsScreenOffCamera;
   const [nameDraft, setNameDraft] = useState(policy.cameraName);
   const nameDebounceRef = useRef<number | null>(null);
 
@@ -294,7 +299,7 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             />
           </label>
           <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
-            <span className="text-xs text-zinc-200 font-medium">Notify Monitor on Motion</span>
+            <span className="text-xs text-zinc-200 font-medium">Notify Monitor on Alerts</span>
             <input
               type="checkbox"
               checked={policy.notifyMonitorOnMotion}
@@ -302,7 +307,56 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
               className="w-4 h-4 accent-amber-500"
             />
           </label>
+          <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
+            <div>
+              <div className="text-xs text-zinc-200 font-medium">Sound Spike Detection</div>
+              <div className="text-[10px] text-zinc-400">
+                {policy.micEnabled
+                  ? 'Triggers on loud noise peaks'
+                  : 'Requires Camera Mic On (auto-enables)'}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={policy.audioDetectionEnabled}
+              onChange={(e) =>
+                onPatch(
+                  e.target.checked
+                    ? {audioDetectionEnabled: true, micEnabled: true}
+                    : {audioDetectionEnabled: false}
+                )
+              }
+              className="w-4 h-4 accent-amber-500 shrink-0"
+            />
+          </label>
+          <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
+            <div>
+              <div className="text-xs text-zinc-200 font-medium">Lens-Cover Tamper Alert</div>
+              <div className="text-[10px] text-zinc-400">Detects covered / blinded lens</div>
+            </div>
+            <input
+              type="checkbox"
+              checked={policy.tamperDetectEnabled}
+              onChange={(e) => onPatch({tamperDetectEnabled: e.target.checked})}
+              className="w-4 h-4 accent-amber-500 shrink-0"
+            />
+          </label>
         </div>
+
+        <label className="flex items-center justify-between p-3 rounded-xl sc-well border border-white/10 cursor-pointer">
+          <div>
+            <div className="text-xs font-semibold text-zinc-100">Privacy Shutter Mode</div>
+            <div className="text-[11px] text-zinc-400">
+              Blacks out video &amp; pauses mic/detection while keeping link ready
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={policy.privacyMode}
+            onChange={(e) => onPatch({privacyMode: e.target.checked})}
+            className="w-4 h-4 accent-amber-500 shrink-0"
+          />
+        </label>
 
         <div className="grid grid-cols-3 gap-2.5">
           <div>
@@ -468,6 +522,63 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
               checked={policy.autoBlackoutAfterDisguise}
               onChange={(e) => onPatch({autoBlackoutAfterDisguise: e.target.checked})}
               className="w-4 h-4 accent-amber-500"
+            />
+          </label>
+        </div>
+
+        {/* Screen-Off Hardware Capture & Pairing Controls */}
+        <div className="pt-2 border-t border-white/10 space-y-2.5">
+          <div
+            className={`p-3 rounded-xl sc-well space-y-1.5 ${
+              !isTargetApk ? 'opacity-65' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-zinc-100">
+                  Screen-Off Side-Button Capture
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                    isTargetApk
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                      : 'bg-zinc-800 text-amber-300 border border-amber-500/30'
+                  }`}
+                >
+                  {isTargetApk ? 'APK Native' : 'APK Only'}
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!isTargetApk}
+                checked={isTargetApk ? policy.allowScreenOffNativeCapture : false}
+                onChange={(e) =>
+                  onPatch({allowScreenOffNativeCapture: e.target.checked})
+                }
+                className="w-4 h-4 accent-amber-500 disabled:cursor-not-allowed"
+              />
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              {isTargetApk
+                ? 'Automatically switches to the native Android background Camera Service when you lock the screen with the side power button, then imports MP4 clips into Vault on unlock.'
+                : 'Disabled in Browser: browsers pause camera tracks when locked via the side power button. Use Stealth OLED Blackout in Browser, or run the Android APK for true screen-off capture.'}
+            </p>
+          </div>
+
+          <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">
+                Allow 6-Digit Quick Connect PIN
+              </div>
+              <div className="text-[11px] text-zinc-400">
+                Lets trusted Monitors pair using the 6-digit PIN when connected to Relay
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={policy.allowQuickPinPairing}
+              onChange={(e) => onPatch({allowQuickPinPairing: e.target.checked})}
+              className="w-4 h-4 accent-amber-500 shrink-0"
             />
           </label>
         </div>

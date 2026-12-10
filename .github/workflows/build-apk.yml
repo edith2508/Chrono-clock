@@ -4,6 +4,12 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      generate_keystore:
+        description: 'Optional 1-time setup: generate a 30-year release keystore artifact to paste into GitHub Secrets'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   android-apk:
@@ -22,6 +28,41 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Optional 1-Time Permanent Keystore Generator (workflow_dispatch only)
+        if: ${{ inputs.generate_keystore == true }}
+        run: |
+          mkdir -p /tmp/keystore_setup
+          KS_PASS="$(openssl rand -hex 18)"
+          KEY_PASS="$(openssl rand -hex 18)"
+          KEY_ALIAS="chronocam_release"
+          keytool -genkeypair -v \
+            -keystore /tmp/keystore_setup/chronocam-release.jks \
+            -storetype PKCS12 \
+            -keyalg RSA -keysize 2048 -validity 10950 \
+            -alias "$KEY_ALIAS" \
+            -storepass "$KS_PASS" \
+            -keypass "$KEY_PASS" \
+            -dname "CN=Clock Security, OU=Mobile, O=Clock, L=Local, ST=NA, C=US"
+          base64 -w 0 /tmp/keystore_setup/chronocam-release.jks > /tmp/keystore_setup/ANDROID_KEYSTORE_BASE64.txt
+          cat << EOF > /tmp/keystore_setup/GITHUB_SECRETS_README.txt
+          Add these 4 Repository Secrets in GitHub -> Settings -> Secrets and variables -> Actions:
+
+          1. ANDROID_KEYSTORE_BASE64   = (copy exact single-line contents of ANDROID_KEYSTORE_BASE64.txt)
+          2. ANDROID_KEYSTORE_PASSWORD = $KS_PASS
+          3. ANDROID_KEY_ALIAS         = $KEY_ALIAS
+          4. ANDROID_KEY_PASSWORD      = $KEY_PASS
+
+          IMPORTANT: Keep a safe copy of these secrets! Any APK built with them will update directly in-place on Android without uninstalling or losing Vault data.
+          EOF
+
+      - name: Upload 1-Time Keystore Setup Bundle
+        if: ${{ inputs.generate_keystore == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clock-Keystore-Setup-ONCE
+          path: /tmp/keystore_setup
+          retention-days: 1
 
       - name: Configure Android SDK & accept licenses
         run: |
@@ -45,6 +86,46 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('package.json', '.github/workflows/build-apk.yml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
+
+      - name: Cache fallback Android debug keystore (keeps update signature consistent)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: chronocam-debug-keystore-v2-${{ github.repository_id }}
+
+      - name: Prepare signing certificate & version
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "ANDROID_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/chronocam-release.jks
+            echo "CHRONOCAM_KEYSTORE_PATH=/tmp/chronocam-release.jks" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+          else
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore ~/.android/debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "SIGNING_MODE=cached-debug" >> "$GITHUB_ENV"
+          fi
 
       - name: Configure Gradle Maven mirror & network settings
         run: |
@@ -87,17 +168,37 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions & WebView media bridge
+      - name: Configure Android permissions, version & signing
         run: node scripts/patch-android.mjs
 
-      - name: Compile Android Debug APK
+      - name: Compile Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --max-workers=2
+          mkdir -p out-apk
+          if [ "$SIGNING_MODE" = "release" ]; then
+            ./gradlew assembleRelease --no-daemon --max-workers=2
+            cp app/build/outputs/apk/release/app-release.apk "out-apk/Clock-v${ANDROID_VERSION_NAME}-release.apk"
+          else
+            ./gradlew assembleDebug --no-daemon --max-workers=2
+            cp app/build/outputs/apk/debug/app-debug.apk "out-apk/Clock-v${ANDROID_VERSION_NAME}.apk"
+          fi
+
+      - name: Publish Update & Signing Status Summary
+        run: |
+          {
+            echo "## Android APK Build Summary"
+            echo "- **Version**: \`v${ANDROID_VERSION_NAME}\` (\`versionCode ${ANDROID_VERSION_CODE}\`)"
+            if [ "$SIGNING_MODE" = "release" ]; then
+              echo "- **Signing Key**: Permanent Release Keystore (GitHub Secrets) — future APK builds will **update directly in-place** over this build without uninstalling or losing Vault data."
+            else
+              echo "- **Signing Key**: Cached Debug Keystore — consecutive builds share the same key while GitHub cache is active."
+              echo "- **Tip for lifetime upgrades**: Run this workflow once with **generate_keystore** checked (or add \`ANDROID_KEYSTORE_BASE64\` secrets) so your signing certificate never expires even after months of inactivity."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Clock-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/out-apk/*.apk

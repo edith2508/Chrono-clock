@@ -1,5 +1,5 @@
 import React, {useEffect, useState} from 'react';
-import {Activity, CheckCircle2, Globe, Server, ShieldCheck, XCircle} from 'lucide-react';
+import {Activity, CheckCircle2, Globe, Server, ShieldCheck, X, XCircle} from 'lucide-react';
 import {
   getRelaySettings,
   isUsingSameOriginAutoRelay,
@@ -45,6 +45,15 @@ export const RelaySettingsModal: React.FC<RelaySettingsModalProps> = ({
     setTestResult(null);
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const runtime = getRuntimeLabel();
@@ -70,24 +79,39 @@ export const RelaySettingsModal: React.FC<RelaySettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 sec-cmd bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 sec-cmd bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-lg rounded-2xl sc-card p-5 my-auto space-y-4">
-        <div className="flex items-start gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
-            <Server className="w-5 h-5" />
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
+              <Server className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-zinc-100">
+                Relay &amp; Cellular Network Config
+              </h3>
+              <p className="text-xs text-zinc-400">
+                {runtime === 'apk'
+                  ? 'Android APK connects to your cloud/self-hosted Relay endpoint.'
+                  : autoSameOrigin
+                    ? 'Web Console auto-uses this site’s built-in Relay automatically.'
+                    : 'Configure custom Relay / TURN servers for strict cellular networks.'}
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-base font-bold text-zinc-100">
-              Relay &amp; Cellular Network Config
-            </h3>
-            <p className="text-xs text-zinc-400">
-              {runtime === 'apk'
-                ? 'Android APK connects to your cloud/self-hosted Relay endpoint.'
-                : autoSameOrigin
-                  ? 'Web Console auto-uses this site’s built-in Relay automatically.'
-                  : 'Configure custom Relay / TURN servers for strict cellular networks.'}
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg sc-well text-zinc-400 hover:text-white shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Active Resolved Mode */}

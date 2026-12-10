@@ -9,10 +9,23 @@ export type PreMotionWindow = 0 | 3 | 5 | 10;
 export type PostMotionStopWindow = 15 | 30 | 60 | 120;
 export type SensitivityLevel = 'low' | 'medium' | 'high';
 export type AutoDisguiseDelaySec = 0 | 15 | 30 | 60 | 120;
-export type ConnectionTransport = 'relay' | 'offline_pin' | 'offline_qr';
+export type ConnectionTransport = 'relay' | 'offline_direct';
+
+export type CameraLifecycleState =
+  | 'off'
+  | 'starting'
+  | 'standby_disarmed'
+  | 'standby_armed'
+  | 'streaming'
+  | 'recording'
+  | 'screen_off_native'
+  | 'recovering'
+  | 'stopping';
+
 export type CameraHardwareStatus =
   | 'streaming'
   | 'paused_contention'
+  | 'screen_off_native'
   | 'recovering'
   | 'starting'
   | 'stopped';
@@ -64,10 +77,15 @@ export interface CameraPolicy {
   notifyMonitorOnMotion: boolean;
   segmentMinutes: 5 | 10 | 30;
   maxVaultMB: number;
-  // Auto-Disguise Policy
+  // Auto-Disguise & Screen-Off Policy
   autoDisguiseDelaySec: AutoDisguiseDelaySec;
   autoBlackoutAfterDisguise: boolean;
   startCameraInDisguise: boolean;
+  allowScreenOffNativeCapture: boolean; // Android APK only
+  // Privacy Shutter & Extra Sensors
+  privacyMode: boolean;
+  audioDetectionEnabled: boolean;
+  tamperDetectEnabled: boolean;
   // Zones & Privacy Masks
   motionZones: NormalizedBox[];
   privacyMasks: NormalizedBox[];
@@ -75,7 +93,8 @@ export interface CameraPolicy {
   antiTheft: AntiTheftRules;
   // Connectivity Preferences
   preferredTransport: ConnectionTransport;
-  offlinePin: string; // 6-digit PIN
+  offlinePin: string; // Unified 6-digit Quick-Pair PIN (when Quick PIN enabled)
+  allowQuickPinPairing: boolean;
   strictTrustOnly: boolean;
 }
 
@@ -88,16 +107,39 @@ export type ConnectionLinkPhase =
   | 'recovering'
   | 'error';
 
+export type SecurityEventKind =
+  | 'motion'
+  | 'sound'
+  | 'tamper'
+  | 'theft'
+  | 'clip'
+  | 'snapshot'
+  | 'peer'
+  | 'policy'
+  | 'privacy';
+
+export interface SecurityEventEntry {
+  id: string;
+  cameraId: string;
+  cameraName: string;
+  kind: SecurityEventKind;
+  message: string;
+  timestamp: number;
+}
+
 export interface CameraHealthTelemetry {
   cameraId: string;
   cameraName: string;
   policyVersion: number;
   updatedBy: string;
-  // Hardware Health
+  // Lifecycle & Hardware Health
+  lifecycleState: CameraLifecycleState;
   runtime: 'browser' | 'apk';
   foregroundServiceActive: boolean;
+  batteryUnrestricted: boolean | null;
   hardwareStatus: CameraHardwareStatus;
   contentionNotice: string | null;
+  privacyModeActive: boolean;
   batteryPct: number | null;
   isCharging: boolean | null;
   storageUsedMB: number;
@@ -122,12 +164,15 @@ export interface CameraHealthTelemetry {
   scheduleArmedNow: boolean;
   // Active Recording & Mutex
   isRecording: boolean;
-  recordingReason: 'none' | 'motion' | 'manual' | 'continuous' | 'theft';
+  recordingReason: 'none' | 'motion' | 'sound' | 'manual' | 'continuous' | 'theft';
   recordingDurationSec: number;
   manualRecordLock: boolean;
   postMotionRemainingSec: number | null;
   motionDetected: boolean;
   motionScore?: number; // 0..100 live motion energy
+  soundDetected?: boolean;
+  soundLevel?: number; // 0..100 live mic energy
+  tamperDetected?: boolean;
   activeTalkHolder: { monitorId: string; monitorName: string; acquiredAt: number } | null;
   timestamp: number;
 }
@@ -158,7 +203,7 @@ export interface VaultMediaItem {
   cameraRoomId: string;
   cameraLabel: string;
   kind: 'clip' | 'snapshot' | 'theft_evidence';
-  trigger: 'motion' | 'manual' | 'continuous' | 'schedule_boundary' | 'theft';
+  trigger: 'motion' | 'sound' | 'manual' | 'continuous' | 'schedule_boundary' | 'theft';
   timestamp: number;
   durationSec?: number;
   sizeBytes: number;
@@ -169,6 +214,7 @@ export interface VaultMediaItem {
   blob?: Blob;
   note?: string;
   source: 'camera' | 'monitor';
+  originItemId?: string;
 }
 
 export interface PermissionMatrix {
@@ -190,17 +236,21 @@ export interface MonitorCommandPayload {
     | 'TOGGLE_TORCH'
     | 'SET_SIREN'
     | 'HOLD_TALK_START'
+    | 'HOLD_TALK_PING'
     | 'HOLD_TALK_END'
+    | 'SPEAK_PRESET'
     | 'VAULT_LIST_REQ'
     | 'VAULT_ITEM_LOCK'
     | 'VAULT_ITEM_DELETE'
     | 'VAULT_ITEM_DOWNLOAD_REQ'
+    | 'VAULT_ITEM_CANCEL_REQ'
     | 'REQUEST_HEALTH'
     | 'RESTART_STREAM'
     | 'TEST_MOTION';
   policyPatch?: Partial<CameraPolicy>;
   enabled?: boolean;
   itemId?: string;
+  spokenText?: string;
 }
 
 export interface CameraProtocolMessage {
@@ -208,11 +258,15 @@ export interface CameraProtocolMessage {
     | 'POLICY_AND_HEALTH'
     | 'COMMAND_ACK'
     | 'MOTION_ALERT'
+    | 'SOUND_ALERT'
+    | 'TAMPER_ALERT'
     | 'THEFT_ALERT'
     | 'CONTENTION_ALERT'
     | 'SNAPSHOT_CAPTURED'
     | 'VAULT_LIST_RES'
     | 'VAULT_ITEM_CHUNK'
+    | 'EVENT_LOG_RES'
+    | 'TALK_MUTEX_GRANTED'
     | 'TALK_MUTEX_DENIED';
   cmdId?: string;
   ok?: boolean;
@@ -221,16 +275,20 @@ export interface CameraProtocolMessage {
   health?: CameraHealthTelemetry;
   snapshotDataUrl?: string;
   vaultItems?: Array<Omit<VaultMediaItem, 'blob'>>;
+  events?: SecurityEventEntry[];
   vaultTransfer?: {
     itemId: string;
     chunkIndex: number;
     totalChunks: number;
+    totalBytes?: number;
     mimeType: string;
     kind: VaultMediaItem['kind'];
     trigger: VaultMediaItem['trigger'];
     timestamp: number;
     durationSec?: number;
     cameraLabel: string;
+    locked?: boolean;
+    note?: string;
     thumbnailDataUrl?: string;
     dataB64Chunk: string;
   };

@@ -17,7 +17,6 @@ export default function App() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinModalMode, setPinModalMode] = useState<'unlock' | 'change'>('unlock');
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [monitorActivated, setMonitorActivated] = useState(false);
   const [pendingBlackout, setPendingBlackout] = useState(false);
   const [vaultRefreshToken, setVaultRefreshToken] = useState(0);
 
@@ -35,16 +34,9 @@ export default function App() {
   });
 
   const monitor = useMonitorFleet({
-    enabled: monitorActivated,
+    enabled: currentMode === 'monitor',
     onVaultSaved: () => setVaultRefreshToken((t) => t + 1),
   });
-
-  // Activate Monitor Fleet cleanly whenever entering monitor mode
-  useEffect(() => {
-    if (currentMode === 'monitor') {
-      setMonitorActivated(true);
-    }
-  }, [currentMode]);
 
   // Deep-link pairing URL support (?room=...&k=...)
   useEffect(() => {
@@ -59,7 +51,7 @@ export default function App() {
     const urlRoom = params.get('room')?.replace(/\D/g, '') || '';
     const urlKey = params.get('k') || params.get('key') || '';
     if (urlRoom && urlKey) {
-      setMonitorActivated(true);
+      setCurrentMode('monitor');
       void monitor.pairAndConnectCamera({
         roomId: urlRoom,
         accessKey: urlKey,
@@ -212,8 +204,13 @@ export default function App() {
           recordingDurationSec={camera.recordingDurationSec}
           postMotionRemainingSec={camera.postMotionRemainingSec}
           motionDetected={camera.motionDetected}
+          soundDetected={camera.soundDetected}
+          tamperDetected={camera.tamperDetected}
+          securityEvents={camera.securityEvents}
           activeTalkHolder={camera.activeTalkHolder}
           autoDisguiseCountdownSec={autoDisguiseCountdownSec}
+          batteryUnrestricted={camera.batteryUnrestricted}
+          onRequestBatteryExemption={camera.requestBatteryExemption}
           onCancelAutoDisguise={resetActivity}
           onStartCamera={camera.startCamera}
           onStopCamera={camera.stopCamera}
@@ -245,6 +242,7 @@ export default function App() {
           onSelectFocus={(id) => monitor.setFocusedRoomId(id)}
           alerts={monitor.alerts}
           onDismissAlert={monitor.dismissAlert}
+          onDismissAllAlerts={monitor.dismissAllAlerts}
           onPairCredentials={monitor.pairAndConnectCamera}
           onPairOfflinePin={monitor.pairViaOfflinePin}
           onCreateDirectOffer={monitor.createDirectQrOffer}
@@ -261,6 +259,8 @@ export default function App() {
           onTriggerRemoteMotionTest={monitor.triggerRemoteMotionTest}
           onStartHoldTalk={monitor.startHoldToTalk}
           onStopHoldTalk={monitor.stopHoldToTalk}
+          onToggleLockTalk={monitor.toggleLockToTalk}
+          onSendSpeakPreset={monitor.sendSpeakPreset}
           onToggleSpeakerMute={monitor.toggleSlotSpeakerMute}
           onFocusNext={monitor.focusNextCamera}
           onFocusPrev={monitor.focusPrevCamera}
@@ -270,6 +270,9 @@ export default function App() {
           onToggleRemoteVaultLock={monitor.toggleRemoteVaultItemLock}
           onDeleteRemoteVault={monitor.deleteRemoteVaultItem}
           onPullRemoteVault={monitor.pullRemoteVaultItem}
+          onCancelPullRemoteVault={monitor.cancelRemoteVaultPull}
+          autoSyncProtected={monitor.autoSyncProtected}
+          onToggleAutoSyncProtected={monitor.setAutoSyncProtected}
           vaultRefreshToken={vaultRefreshToken}
           onBackToHub={() => setCurrentMode('hub')}
           onLockToClock={handleLockToClock}

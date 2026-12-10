@@ -47,6 +47,10 @@ export const DEFAULT_POLICY: CameraPolicy = {
   autoDisguiseDelaySec: 30,
   autoBlackoutAfterDisguise: false,
   startCameraInDisguise: false,
+  allowScreenOffNativeCapture: true,
+  privacyMode: false,
+  audioDetectionEnabled: false,
+  tamperDetectEnabled: true,
   motionZones: [
     {
       id: 'zone_full_entry',
@@ -70,6 +74,7 @@ export const DEFAULT_POLICY: CameraPolicy = {
   },
   preferredTransport: 'relay',
   offlinePin: String(Math.floor(100000 + Math.random() * 899999)),
+  allowQuickPinPairing: true,
   strictTrustOnly: true,
 };
 
@@ -176,6 +181,11 @@ export function getCameraPolicy(): CameraPolicy {
       scheduleDays: Array.isArray(parsed.scheduleDays)
         ? parsed.scheduleDays
         : DEFAULT_POLICY.scheduleDays,
+      preferredTransport:
+        parsed.preferredTransport === 'offline_direct' ||
+        (parsed.preferredTransport as string) === 'offline_qr'
+          ? 'offline_direct'
+          : 'relay',
     };
   } catch {
     return { ...DEFAULT_POLICY };
@@ -244,7 +254,14 @@ export function removeTrustedMonitor(monitorId: string): TrustedMonitorPeer[] {
 export function getPairedCameras(): PairedCameraPeer[] {
   try {
     const raw = localStorage.getItem(PAIRED_CAMERAS_KEY);
-    return raw ? (JSON.parse(raw) as PairedCameraPeer[]) : [];
+    const parsed = raw ? (JSON.parse(raw) as PairedCameraPeer[]) : [];
+    return parsed.map((p) => ({
+      ...p,
+      transport:
+        p.transport === 'offline_direct' || (p.transport as string) === 'offline_qr'
+          ? 'offline_direct'
+          : 'relay',
+    }));
   } catch {
     return [];
   }
