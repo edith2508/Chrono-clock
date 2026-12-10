@@ -30,7 +30,7 @@ jobs:
           java-version: '21'
 
       - name: Optional 1-Time Permanent Keystore Generator (workflow_dispatch only)
-        if: ${{ inputs.generate_keystore == true }}
+        if: github.event_name == 'workflow_dispatch' && inputs.generate_keystore == true
         run: |
           mkdir -p /tmp/keystore_setup
           KS_PASS="$(openssl rand -hex 18)"
@@ -57,7 +57,7 @@ jobs:
           EOF
 
       - name: Upload 1-Time Keystore Setup Bundle
-        if: ${{ inputs.generate_keystore == true }}
+        if: github.event_name == 'workflow_dispatch' && inputs.generate_keystore == true
         uses: actions/upload-artifact@v4
         with:
           name: Clock-Keystore-Setup-ONCE
@@ -88,7 +88,6 @@ jobs:
             ${{ runner.os }}-gradle-
 
       - name: Cache fallback Android debug keystore (keeps update signature consistent)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 == '' }}
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -107,7 +106,7 @@ jobs:
           echo "ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/chronocam-release.jks
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/chronocam-release.jks
             echo "CHRONOCAM_KEYSTORE_PATH=/tmp/chronocam-release.jks" >> "$GITHUB_ENV"
             echo "CHRONOCAM_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
             echo "CHRONOCAM_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
@@ -193,7 +192,7 @@ jobs:
               echo "- **Signing Key**: Permanent Release Keystore (GitHub Secrets) — future APK builds will **update directly in-place** over this build without uninstalling or losing Vault data."
             else
               echo "- **Signing Key**: Cached Debug Keystore — consecutive builds share the same key while GitHub cache is active."
-              echo "- **Tip for lifetime upgrades**: Run this workflow once with **generate_keystore** checked (or add \`ANDROID_KEYSTORE_BASE64\` secrets) so your signing certificate never expires even after months of inactivity."
+              echo "- **Tip for lifetime upgrades**: Run the **Make Android Signing Key** workflow once and add the 4 GitHub Secrets so your signing certificate never expires even after months of inactivity."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

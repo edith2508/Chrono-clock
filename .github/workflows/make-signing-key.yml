@@ -1,0 +1,72 @@
+name: Make Android Signing Key
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_alias:
+        description: 'Key alias (keep default unless you prefer custom)'
+        required: false
+        default: 'chronocam_release'
+        type: string
+
+jobs:
+  make-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Java 21 (keytool)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Generate 30-Year Android Release Keystore
+        run: |
+          mkdir -p /tmp/signing_bundle
+          KS_PASS="$(openssl rand -hex 18)"
+          KEY_PASS="$(openssl rand -hex 18)"
+          CLEAN_ALIAS="$(printf '%s' "${{ inputs.key_alias }}" | tr -cd 'a-zA-Z0-9_-')"
+          if [ -z "$CLEAN_ALIAS" ]; then
+            CLEAN_ALIAS="chronocam_release"
+          fi
+
+          keytool -genkeypair \
+            -keystore /tmp/signing_bundle/chronocam-release.jks \
+            -storetype PKCS12 \
+            -keyalg RSA -keysize 2048 -validity 10950 \
+            -alias "$CLEAN_ALIAS" \
+            -storepass "$KS_PASS" \
+            -keypass "$KEY_PASS" \
+            -dname "CN=Clock Security, OU=Mobile, O=Clock, L=Local, ST=NA, C=US"
+
+          base64 -w 0 /tmp/signing_bundle/chronocam-release.jks > /tmp/signing_bundle/1_ANDROID_KEYSTORE_BASE64.txt
+          printf '%s' "$KS_PASS" > /tmp/signing_bundle/2_ANDROID_KEYSTORE_PASSWORD.txt
+          printf '%s' "$CLEAN_ALIAS" > /tmp/signing_bundle/3_ANDROID_KEY_ALIAS.txt
+          printf '%s' "$KEY_PASS" > /tmp/signing_bundle/4_ANDROID_KEY_PASSWORD.txt
+
+          cat << 'EOF' > /tmp/signing_bundle/README_HOW_TO_ADD_SECRETS.txt
+          1. Open your GitHub repository -> Settings -> Secrets and variables -> Actions -> New repository secret.
+          2. Create these 4 repository secrets using Select-All -> Copy from each numbered .txt file:
+             - ANDROID_KEYSTORE_BASE64   <- contents of 1_ANDROID_KEYSTORE_BASE64.txt
+             - ANDROID_KEYSTORE_PASSWORD <- contents of 2_ANDROID_KEYSTORE_PASSWORD.txt
+             - ANDROID_KEY_ALIAS         <- contents of 3_ANDROID_KEY_ALIAS.txt
+             - ANDROID_KEY_PASSWORD      <- contents of 4_ANDROID_KEY_PASSWORD.txt
+          3. Keep chronocam-release.jks + these files in a safe backup folder.
+          4. Re-run "Build Android APK" — every future APK will update directly in-place over older versions signed with this key without losing app data.
+          EOF
+
+      - name: Upload Signing Key Bundle (Download & Delete After Saving)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clock-Signing-Secrets
+          path: /tmp/signing_bundle
+          retention-days: 1
+
+      - name: Summary Instructions
+        run: |
+          cat << 'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ## Android Signing Key Generated
+          1. Download the **`Clock-Signing-Secrets`** artifact at the bottom of this page.
+          2. Unzip it and open **GitHub -> Settings -> Secrets and variables -> Actions**.
+          3. Add the 4 secrets from the numbered text files (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
+          4. Run **Build Android APK** — all future APKs will be release-signed and update in-place forever.
+          EOF
