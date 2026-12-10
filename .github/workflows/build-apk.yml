@@ -107,10 +107,49 @@ jobs:
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/chronocam-release.jks
+            STORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+            KEY_ALIAS_CLEAN="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n' | xargs)"
+            KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
+
+            printf '%s\n' \
+              'import java.security.KeyStore;' \
+              'import java.util.Collections;' \
+              'public class VerifyKs {' \
+              '  public static void main(String[] args) throws Exception {' \
+              '    String path = args[0], storePass = args[1], alias = args[2], keyPass = args[3];' \
+              '    KeyStore ks = KeyStore.getInstance(new java.io.File(path), storePass.toCharArray());' \
+              '    String resolvedAlias = alias;' \
+              '    if (!ks.containsAlias(resolvedAlias)) {' \
+              '      for (String a : Collections.list(ks.aliases())) { if (a.equalsIgnoreCase(alias)) { resolvedAlias = a; break; } }' \
+              '      if (!ks.containsAlias(resolvedAlias) && ks.size() == 1) { resolvedAlias = ks.aliases().nextElement(); }' \
+              '    }' \
+              '    try {' \
+              '      ks.getKey(resolvedAlias, keyPass.toCharArray());' \
+              '      System.out.println("ALIAS=" + resolvedAlias);' \
+              '      System.out.println("KEYPASS_MODE=provided");' \
+              '    } catch (Exception e) {' \
+              '      ks.getKey(resolvedAlias, storePass.toCharArray());' \
+              '      System.out.println("ALIAS=" + resolvedAlias);' \
+              '      System.out.println("KEYPASS_MODE=storepass");' \
+              '    }' \
+              '  }' \
+              '}' > /tmp/VerifyKs.java
+            VERIFY_OUT="$(java /tmp/VerifyKs.java /tmp/chronocam-release.jks "$STORE_PASS" "$KEY_ALIAS_CLEAN" "$KEY_PASS")"
+            RESOLVED_ALIAS="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/^ALIAS=//p')"
+            KEYPASS_MODE="$(printf '%s\n' "$VERIFY_OUT" | sed -n 's/^KEYPASS_MODE=//p')"
+            rm -f /tmp/VerifyKs.java
+
+            if [ "$KEYPASS_MODE" = "storepass" ]; then
+              KEY_PASS="$STORE_PASS"
+            fi
+            if [ -n "$RESOLVED_ALIAS" ]; then
+              KEY_ALIAS_CLEAN="$RESOLVED_ALIAS"
+            fi
+
             echo "CHRONOCAM_KEYSTORE_PATH=/tmp/chronocam-release.jks" >> "$GITHUB_ENV"
-            echo "CHRONOCAM_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "CHRONOCAM_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "CHRONOCAM_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEY_ALIAS=$KEY_ALIAS_CLEAN" >> "$GITHUB_ENV"
+            echo "CHRONOCAM_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
           else
             mkdir -p ~/.android

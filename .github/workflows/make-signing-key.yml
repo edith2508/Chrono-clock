@@ -23,7 +23,8 @@ jobs:
         run: |
           mkdir -p /tmp/signing_bundle
           KS_PASS="$(openssl rand -hex 18)"
-          KEY_PASS="$(openssl rand -hex 18)"
+          # PKCS12 keystores use the same password for store and private key
+          KEY_PASS="$KS_PASS"
           CLEAN_ALIAS="$(printf '%s' "${{ inputs.key_alias }}" | tr -cd 'a-zA-Z0-9_-')"
           if [ -z "$CLEAN_ALIAS" ]; then
             CLEAN_ALIAS="chronocam_release"
