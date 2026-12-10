@@ -27,6 +27,9 @@ export const RelaySettingsModal: React.FC<RelaySettingsModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
+    httpOk: boolean;
+    wsOk: boolean;
+    turnConfigured: boolean;
     latencyMs: number | null;
     url: string;
     error?: string;
@@ -104,31 +107,39 @@ export const RelaySettingsModal: React.FC<RelaySettingsModalProps> = ({
             className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold shrink-0 flex items-center gap-1.5"
           >
             <Activity className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
-            {testing ? 'Pinging...' : 'Test Relay'}
+            {testing ? 'Testing...' : 'Test Relay'}
           </button>
         </div>
 
         {testResult && (
           <div
-            className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+            className={`p-3 rounded-xl border text-xs space-y-1 ${
               testResult.ok
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
             }`}
           >
-            {testResult.ok ? (
-              <>
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>
-                  Relay Online · Latency <strong className="sc-mono">{testResult.latencyMs}ms</strong>
-                </span>
-              </>
-            ) : (
-              <>
-                <XCircle className="w-4 h-4 shrink-0" />
-                <span>Relay Offline: {testResult.error}</span>
-              </>
-            )}
+            <div className="flex items-center gap-2 font-semibold">
+              {testResult.ok ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>
+                    Relay Online · HTTP + WebSocket Verified (
+                    <strong className="sc-mono">{testResult.latencyMs}ms</strong>)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  <span>Relay Check Failed: {testResult.error}</span>
+                </>
+              )}
+            </div>
+            <div className="text-[11px] sc-mono opacity-90 pl-6">
+              HTTP: {testResult.httpOk ? 'OK' : 'FAIL'} · WebSocket /ws:{' '}
+              {testResult.wsOk ? 'OK' : 'FAIL'} · Server TURN:{' '}
+              {testResult.turnConfigured ? 'Enabled' : 'STUN Only'}
+            </div>
           </div>
         )}
 

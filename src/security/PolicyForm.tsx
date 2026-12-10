@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   AutoDisguiseDelaySec,
   CameraPolicy,
@@ -17,6 +17,16 @@ interface PolicyFormProps {
   onPatch: (patch: Partial<CameraPolicy>) => void;
   onOpenZones?: () => void;
 }
+
+const WEEKDAYS = [
+  {day: 0, label: 'Su'},
+  {day: 1, label: 'Mo'},
+  {day: 2, label: 'Tu'},
+  {day: 3, label: 'We'},
+  {day: 4, label: 'Th'},
+  {day: 5, label: 'Fr'},
+  {day: 6, label: 'Sa'},
+] as const;
 
 function remapZonesAndMasks(
   policy: CameraPolicy,
@@ -54,6 +64,45 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
   onPatch,
   onOpenZones,
 }) => {
+  const [nameDraft, setNameDraft] = useState(policy.cameraName);
+  const nameDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setNameDraft(policy.cameraName);
+  }, [policy.cameraName]);
+
+  useEffect(() => {
+    return () => {
+      if (nameDebounceRef.current) clearTimeout(nameDebounceRef.current);
+    };
+  }, []);
+
+  const commitName = (val: string) => {
+    if (nameDebounceRef.current) {
+      clearTimeout(nameDebounceRef.current);
+      nameDebounceRef.current = null;
+    }
+    const clean = val.trim() || 'Living Room';
+    if (clean !== policy.cameraName) {
+      onPatch({cameraName: clean});
+    }
+  };
+
+  const activeDays =
+    Array.isArray(policy.scheduleDays) && policy.scheduleDays.length > 0
+      ? policy.scheduleDays
+      : [0, 1, 2, 3, 4, 5, 6];
+
+  const toggleDay = (d: number) => {
+    const exists = activeDays.includes(d);
+    const next = exists
+      ? activeDays.length > 1
+        ? activeDays.filter((x) => x !== d)
+        : activeDays
+      : [...activeDays, d].sort((a, b) => a - b);
+    onPatch({scheduleDays: next});
+  };
+
   return (
     <div className={`space-y-4 ${disabled ? 'opacity-50 pointer-events-none' : ''}`}>
       {/* Identity & Arming Mode */}
@@ -70,8 +119,20 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             <label className="block text-[11px] text-zinc-400 mb-1">Camera Name</label>
             <input
               type="text"
-              value={policy.cameraName}
-              onChange={(e) => onPatch({cameraName: e.target.value})}
+              value={nameDraft}
+              onChange={(e) => {
+                const v = e.target.value;
+                setNameDraft(v);
+                if (nameDebounceRef.current) clearTimeout(nameDebounceRef.current);
+                nameDebounceRef.current = window.setTimeout(() => commitName(v), 650);
+              }}
+              onBlur={() => commitName(nameDraft)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitName(nameDraft);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
               className="w-full px-3 py-2 rounded-xl sc-well text-xs font-semibold text-zinc-100 focus:outline-none focus:border-amber-500"
             />
           </div>
@@ -101,24 +162,48 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
         </div>
 
         {policy.armStatus === 'scheduled' && (
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Auto-Arm Time</label>
-              <input
-                type="time"
-                value={policy.scheduleArmTime}
-                onChange={(e) => onPatch({scheduleArmTime: e.target.value})}
-                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
-              />
+          <div className="space-y-2.5 pt-1">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-zinc-400 mb-1">Auto-Arm Time</label>
+                <input
+                  type="time"
+                  value={policy.scheduleArmTime}
+                  onChange={(e) => onPatch({scheduleArmTime: e.target.value})}
+                  className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400 mb-1">Auto-Disarm Time</label>
+                <input
+                  type="time"
+                  value={policy.scheduleDisarmTime}
+                  onChange={(e) => onPatch({scheduleDisarmTime: e.target.value})}
+                  className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
+                />
+              </div>
             </div>
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Auto-Disarm Time</label>
-              <input
-                type="time"
-                value={policy.scheduleDisarmTime}
-                onChange={(e) => onPatch({scheduleDisarmTime: e.target.value})}
-                className="w-full px-3 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
-              />
+              <label className="block text-[11px] text-zinc-400 mb-1">Active Schedule Days</label>
+              <div className="grid grid-cols-7 gap-1">
+                {WEEKDAYS.map((wd) => {
+                  const selected = activeDays.includes(wd.day);
+                  return (
+                    <button
+                      key={wd.day}
+                      type="button"
+                      onClick={() => toggleDay(wd.day)}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors border ${
+                        selected
+                          ? 'bg-amber-500/20 border-amber-500 text-amber-300'
+                          : 'sc-well text-zinc-500 hover:text-zinc-300'
+                      }`}
+                    >
+                      {wd.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -165,6 +250,38 @@ export const PolicyForm: React.FC<PolicyFormProps> = ({
             Continuous Loop
           </button>
         </div>
+
+        {policy.recordingStrategy === 'continuous' && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] text-zinc-400 mb-1">Loop Clip Length</label>
+              <select
+                value={policy.segmentMinutes}
+                onChange={(e) =>
+                  onPatch({segmentMinutes: Number(e.target.value) as 5 | 10 | 30})
+                }
+                className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
+              >
+                <option value={5}>5 min segments</option>
+                <option value={10}>10 min segments</option>
+                <option value={30}>30 min segments</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400 mb-1">Max Vault Retention</label>
+              <select
+                value={policy.maxVaultMB}
+                onChange={(e) => onPatch({maxVaultMB: Number(e.target.value)})}
+                className="w-full px-2.5 py-2 rounded-xl sc-well text-xs sc-mono text-zinc-100"
+              >
+                <option value={150}>150 MB</option>
+                <option value={300}>300 MB (Default)</option>
+                <option value={500}>500 MB</option>
+                <option value={1024}>1024 MB</option>
+              </select>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label className="flex items-center justify-between p-2.5 rounded-xl sc-well cursor-pointer">

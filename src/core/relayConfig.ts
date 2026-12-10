@@ -106,33 +106,155 @@ export function getProductionRtcConfig(): RTCConfiguration {
 
 export async function testRelayServerHealth(overrideUrl?: string): Promise<{
   ok: boolean;
+  httpOk: boolean;
+  wsOk: boolean;
+  turnConfigured: boolean;
   latencyMs: number | null;
   url: string;
   error?: string;
 }> {
-  const base = overrideUrl
-    ? overrideUrl.trim().replace(/\/+$/, '')
+  const cleanOverride = overrideUrl?.trim().replace(/\/+$/, '');
+  const base = cleanOverride
+    ? cleanOverride.startsWith('http://') || cleanOverride.startsWith('https://')
+      ? cleanOverride
+      : `https://${cleanOverride}`
     : resolveRelayHttpBase();
   const endpoint = `${base}/api/health`;
   const start = performance.now();
+
+  let httpOk = false;
+  let turnConfigured = false;
+  let httpError: string | undefined;
+  let latencyMs: number | null = null;
+
   try {
     const res = await fetch(endpoint, {
       method: 'GET',
       signal: AbortSignal.timeout(5000),
     });
-    const latencyMs = Math.round(performance.now() - start);
-    if (!res.ok) {
-      return {ok: false, latencyMs, url: base, error: `HTTP ${res.status}`};
+    latencyMs = Math.round(performance.now() - start);
+    if (res.ok) {
+      httpOk = true;
+      try {
+        const json = (await res.json()) as {turnConfigured?: boolean};
+        turnConfigured = Boolean(json.turnConfigured);
+      } catch {}
+    } else {
+      httpError = `HTTP ${res.status}`;
     }
-    return {ok: true, latencyMs, url: base};
   } catch (err) {
-    return {
-      ok: false,
-      latencyMs: null,
-      url: base,
-      error: err instanceof Error ? err.message : 'Server unreachable',
-    };
+    httpError = err instanceof Error ? err.message : 'Server unreachable';
   }
+
+  // Always verify real WebSocket /ws signaling handshake (not just HTTP!)
+  const wsUrl = `${base.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')}/ws`;
+  const wsResult = await new Promise<{wsOk: boolean; wsError?: string}>((resolve) => {
+    let settled = false;
+    let ws: WebSocket | null = null;
+    const finish = (wsOk: boolean, wsError?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {}
+      resolve({wsOk, wsError});
+    };
+    const timer = window.setTimeout(() => {
+      finish(false, 'WebSocket upgrade timed out');
+    }, 5000);
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({type: 'ping'}));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data) as {type?: string};
+          if (msg.type === 'pong') finish(true);
+        } catch {}
+      };
+      ws.onerror = () => {
+        finish(false, 'WebSocket connection blocked or unreachable');
+      };
+      ws.onclose = () => {
+        finish(false, 'WebSocket closed before pong response');
+      };
+    } catch {
+      finish(false, 'Invalid WebSocket URL');
+    }
+  });
+
+  return {
+    ok: httpOk && wsResult.wsOk,
+    httpOk,
+    wsOk: wsResult.wsOk,
+    turnConfigured,
+    latencyMs,
+    url: base,
+    error: !httpOk ? httpError : !wsResult.wsOk ? wsResult.wsError : undefined,
+  };
+}
+
+let cachedRemoteIce: {fetchedAt: number; url: string; servers: RTCIceServer[]} | null = null;
+
+export async function fetchRelayIceConfig(force = false): Promise<RTCIceServer[]> {
+  const base = resolveRelayHttpBase();
+  if (
+    !force &&
+    cachedRemoteIce &&
+    cachedRemoteIce.url === base &&
+    Date.now() - cachedRemoteIce.fetchedAt < 5 * 60_000
+  ) {
+    return cachedRemoteIce.servers;
+  }
+  try {
+    const res = await fetch(`${base}/api/ice-config`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {iceServers?: RTCIceServer[]};
+      if (Array.isArray(json.iceServers) && json.iceServers.length > 0) {
+        cachedRemoteIce = {fetchedAt: Date.now(), url: base, servers: json.iceServers};
+        return json.iceServers;
+      }
+    }
+  } catch {}
+  return [];
+}
+
+export async function getAsyncProductionRtcConfig(): Promise<RTCConfiguration> {
+  const remoteServers = await fetchRelayIceConfig().catch(() => []);
+  const cfg = getRelaySettings();
+  const base = getProductionRtcConfig();
+  const merged: RTCIceServer[] = [...(base.iceServers || [])];
+
+  for (const s of remoteServers) {
+    const key = Array.isArray(s.urls) ? s.urls.join(',') : s.urls;
+    const exists = merged.some(
+      (m) => (Array.isArray(m.urls) ? m.urls.join(',') : m.urls) === key
+    );
+    if (!exists) merged.push(s);
+  }
+
+  // Ensure user's manual TURN is also present if set
+  if (cfg.turnUrl.trim()) {
+    const exists = merged.some((m) => m.urls === cfg.turnUrl.trim());
+    if (!exists) {
+      merged.push({
+        urls: cfg.turnUrl.trim(),
+        username: cfg.turnUsername.trim() || undefined,
+        credential: cfg.turnCredential.trim() || undefined,
+      });
+    }
+  }
+
+  return {
+    iceServers: merged,
+    iceCandidatePoolSize: 6,
+  };
 }
 
 export function exportTrustedKeyringJson(): string {

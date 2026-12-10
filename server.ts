@@ -72,14 +72,51 @@ function isDisallowedWebhookHost(hostname: string): boolean {
 
 async function startServer() {
   const app = express();
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json());
+
+  const turnUrlEnv = (process.env.TURN_URLS || process.env.TURN_URL || '').trim();
+  const turnConfigured = Boolean(turnUrlEnv);
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       rooms: rooms.size,
+      activeSockets: wss.clients.size,
+      turnConfigured,
       uptimeSec: Math.round(process.uptime()),
     });
+  });
+
+  app.get('/api/ice-config', (_req, res) => {
+    const iceServers: Array<{urls: string | string[]; username?: string; credential?: string}> = [
+      {urls: 'stun:stun.l.google.com:19302'},
+      {urls: 'stun:stun1.l.google.com:19302'},
+      {urls: 'stun:stun2.l.google.com:19302'},
+    ];
+    if (turnUrlEnv) {
+      const urls = turnUrlEnv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (urls.length > 0) {
+        iceServers.push({
+          urls: urls.length === 1 ? urls[0] : urls,
+          username: process.env.TURN_USERNAME?.trim() || undefined,
+          credential: process.env.TURN_CREDENTIAL?.trim() || undefined,
+        });
+      }
+    }
+    res.json({ok: true, iceServers, turnConfigured});
   });
 
   app.post('/api/webhook', async (req, res) => {
@@ -138,7 +175,7 @@ async function startServer() {
   const server = http.createServer(app);
 
   // Zero-knowledge WebSocket signaling relay (blindly forwards opaque E2EE envelopes & peer presence)
-  const wss = new WebSocketServer({server, path: '/ws'});
+  const wss = new WebSocketServer({server, path: '/ws', perMessageDeflate: false});
 
   const heartbeatInterval = setInterval(() => {
     wss.clients.forEach((client) => {

@@ -3,6 +3,7 @@ import {
   CameraHealthTelemetry,
   CameraPolicy,
   CameraProtocolMessage,
+  ConnectionLinkPhase,
   ConnectionTransport,
   MonitorCommandPayload,
   PairedCameraPeer,
@@ -23,16 +24,9 @@ import {
   RoomCryptoContext,
 } from '../services/cryptoTrust';
 import {captureThumbnailFromStream} from '../services/rectTransform';
-import {playMotionBeep, playShutterSound} from '../services/sound';
+import {playDeterrentAlert, playMotionBeep, playShutterSound} from '../services/sound';
 import {sendSystemNotification} from './platform';
-import {getProductionRtcConfig, resolveRelayWsUrl} from './relayConfig';
-
-const ICE_CONFIG: RTCConfiguration = {
-  iceServers: [
-    {urls: 'stun:stun.l.google.com:19302'},
-    {urls: 'stun:stun1.l.google.com:19302'},
-  ],
-};
+import {getAsyncProductionRtcConfig, getProductionRtcConfig, resolveRelayWsUrl} from './relayConfig';
 
 export interface MonitorCameraSlot {
   roomId: string;
@@ -42,7 +36,10 @@ export interface MonitorCameraSlot {
   transport: ConnectionTransport;
   autoReconnect: boolean;
   status: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+  linkPhase: ConnectionLinkPhase;
+  networkPath: 'lan' | 'p2p' | 'turn' | 'unknown';
   errorMessage: string | null;
+  lastAckMessage: {text: string; ok: boolean; at: number} | null;
   remoteStream: MediaStream | null;
   policy: CameraPolicy | null;
   health: CameraHealthTelemetry | null;
@@ -62,17 +59,25 @@ export interface MonitorCameraSlot {
 }
 
 interface InternalSlotConn {
+  disposed: boolean;
   ws: WebSocket | null;
   pc: RTCPeerConnection | null;
   dc: RTCDataChannel | null;
   crypto: RoomCryptoContext | null;
   cameraClientId: string | null;
+  remoteDescSet: boolean;
+  pendingIce: RTCIceCandidateInit[];
   monitorRec: MediaRecorder | null;
   monitorRecChunks: Blob[];
   monitorRecStartedAt: number;
   talkStream: MediaStream | null;
   talkSender: RTCRtpSender | null;
   reconnectTimer: number | null;
+  wsReconnectTimer: number | null;
+  heartbeatTimer: number | null;
+  offerWatchdogTimer: number | null;
+  iceRecoveryTimer: number | null;
+  lastPongAt: number;
   lastBytesReceived: number;
   lastBytesAt: number;
   slotState: MonitorCameraSlot;
@@ -96,7 +101,10 @@ function makeInitialSlot(peer: PairedCameraPeer): MonitorCameraSlot {
     transport: peer.transport,
     autoReconnect: peer.autoReconnect,
     status: 'idle',
+    linkPhase: 'idle',
+    networkPath: 'unknown',
     errorMessage: null,
+    lastAckMessage: null,
     remoteStream: null,
     policy: null,
     health: null,
@@ -138,6 +146,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     Map<
       string,
       {
+        roomId: string;
         chunks: string[];
         received: number;
         totalChunks: number;
@@ -151,19 +160,27 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
   const onVaultSavedRef = useRef(options?.onVaultSaved);
   onVaultSavedRef.current = options?.onVaultSaved;
 
-  const patchSlot = useCallback((roomId: string, updater: (prev: MonitorCameraSlot) => MonitorCameraSlot) => {
-    setSlotsMap((prev) => {
-      const existing = prev[roomId];
-      if (!existing) return prev;
-      const updated = updater(existing);
-      const conn = connsRef.current.get(roomId);
-      if (conn) conn.slotState = updated;
-      return {...prev, [roomId]: updated};
-    });
-  }, []);
+  const patchSlot = useCallback(
+    (roomId: string, updater: (prev: MonitorCameraSlot) => MonitorCameraSlot) => {
+      setSlotsMap((prev) => {
+        const existing = prev[roomId];
+        if (!existing) return prev;
+        const updated = updater(existing);
+        const conn = connsRef.current.get(roomId);
+        if (conn) conn.slotState = updated;
+        return {...prev, [roomId]: updated};
+      });
+    },
+    []
+  );
 
   const pushAlert = useCallback(
-    (roomId: string, cameraName: string, kind: 'motion' | 'theft' | 'contention', message: string) => {
+    (
+      roomId: string,
+      cameraName: string,
+      kind: 'motion' | 'theft' | 'contention',
+      message: string
+    ) => {
       const banner: FleetAlertBanner = {
         id: `al_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         roomId,
@@ -173,7 +190,11 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         timestamp: Date.now(),
       };
       setAlerts((prev) => [banner, ...prev].slice(0, 12));
-      if (kind === 'motion') playMotionBeep();
+      if (kind === 'theft') {
+        playDeterrentAlert();
+      } else if (kind === 'motion') {
+        playMotionBeep();
+      }
       if (document.visibilityState !== 'visible') {
         sendSystemNotification(`${cameraName} · ${kind.toUpperCase()}`, message);
       }
@@ -188,10 +209,21 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
   const teardownConnection = useCallback((roomId: string) => {
     const conn = connsRef.current.get(roomId);
     if (!conn) return;
-    if (conn.reconnectTimer !== null) {
-      window.clearTimeout(conn.reconnectTimer);
-      conn.reconnectTimer = null;
-    }
+    conn.disposed = true;
+    const clearT = (id: number | null) => {
+      if (id !== null) window.clearTimeout(id);
+    };
+    clearT(conn.reconnectTimer);
+    clearT(conn.wsReconnectTimer);
+    clearT(conn.offerWatchdogTimer);
+    clearT(conn.iceRecoveryTimer);
+    if (conn.heartbeatTimer !== null) window.clearInterval(conn.heartbeatTimer);
+    conn.reconnectTimer = null;
+    conn.wsReconnectTimer = null;
+    conn.offerWatchdogTimer = null;
+    conn.iceRecoveryTimer = null;
+    conn.heartbeatTimer = null;
+
     if (conn.monitorRec && conn.monitorRec.state !== 'inactive') {
       try {
         conn.monitorRec.stop();
@@ -220,13 +252,19 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       } catch {}
       conn.ws = null;
     }
+    for (const [itemId, entry] of transferBufRef.current.entries()) {
+      if (entry.roomId === roomId) {
+        entry.resolve?.(null);
+        transferBufRef.current.delete(itemId);
+      }
+    }
   }, []);
 
   const sendCommand = useCallback(
     async (
       roomId: string,
       type: MonitorCommandPayload['type'],
-      extra?: {policyPatch?: Partial<CameraPolicy>; enabled?: boolean}
+      extra?: {policyPatch?: Partial<CameraPolicy>; enabled?: boolean; itemId?: string}
     ): Promise<boolean> => {
       const conn = connsRef.current.get(roomId);
       if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) {
@@ -240,6 +278,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         type,
         policyPatch: extra?.policyPatch,
         enabled: extra?.enabled,
+        itemId: extra?.itemId,
       };
       try {
         const env = await conn.crypto.encrypt(cmd);
@@ -252,323 +291,515 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     [deviceInfo.deviceId, deviceInfo.deviceName]
   );
 
+  const attachDataChannelHandlers = useCallback(
+    (
+      roomId: string,
+      peer: PairedCameraPeer,
+      conn: InternalSlotConn,
+      ctx: RoomCryptoContext,
+      dc: RTCDataChannel
+    ) => {
+      dc.onopen = async () => {
+        if (conn.disposed) return;
+        if (conn.offerWatchdogTimer !== null) {
+          clearTimeout(conn.offerWatchdogTimer);
+          conn.offerWatchdogTimer = null;
+        }
+        patchSlot(roomId, (prev) => ({
+          ...prev,
+          status: 'connected',
+          linkPhase: 'connected',
+          errorMessage: null,
+          lastUpdatedAt: Date.now(),
+        }));
+        upsertPairedCamera({...peer, lastConnectedAt: Date.now()});
+        setPairedList(getPairedCameras());
+        void sendCommand(roomId, 'REQUEST_HEALTH');
+        void sendCommand(roomId, 'VAULT_LIST_REQ');
+      };
+
+      dc.onclose = () => {
+        if (conn.disposed) return;
+        patchSlot(roomId, (prev) => ({
+          ...prev,
+          linkPhase: prev.status === 'connected' ? 'recovering' : prev.linkPhase,
+        }));
+      };
+
+      dc.onmessage = async (mEv) => {
+        if (conn.disposed) return;
+        try {
+          const parsed = JSON.parse(mEv.data);
+          if (!isEncryptedEnvelope(parsed)) return;
+          const msg = await ctx.decrypt<CameraProtocolMessage>(parsed);
+          if (!msg) return;
+
+          if (msg.type === 'POLICY_AND_HEALTH') {
+            patchSlot(roomId, (prev) => {
+              const nextPolicy =
+                msg.policy &&
+                (!prev.policy || msg.policy.policyVersion >= prev.policy.policyVersion)
+                  ? msg.policy
+                  : prev.policy;
+              return {
+                ...prev,
+                policy: nextPolicy,
+                health: msg.health || prev.health,
+                label: nextPolicy?.cameraName || msg.health?.cameraName || prev.label,
+                status: 'connected',
+                linkPhase: 'connected',
+                lastUpdatedAt: Date.now(),
+              };
+            });
+          } else if (msg.type === 'COMMAND_ACK') {
+            const text = msg.message || (msg.ok ? 'Command applied' : 'Command failed');
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              policy: msg.policy || prev.policy,
+              lastAckMessage: {text, ok: msg.ok !== false, at: Date.now()},
+            }));
+          } else if (msg.type === 'MOTION_ALERT') {
+            const name = slotsRef.current[roomId]?.label || peer.label;
+            patchSlot(roomId, (prev) => ({...prev, lastMotionAt: msg.timestamp}));
+            pushAlert(roomId, name, 'motion', msg.message || 'Motion detected');
+          } else if (msg.type === 'THEFT_ALERT') {
+            const name = slotsRef.current[roomId]?.label || peer.label;
+            patchSlot(roomId, (prev) => ({...prev, lastTheftAt: msg.timestamp}));
+            pushAlert(roomId, name, 'theft', msg.message || 'Anti-theft triggered!');
+          } else if (msg.type === 'CONTENTION_ALERT') {
+            const name = slotsRef.current[roomId]?.label || peer.label;
+            pushAlert(roomId, name, 'contention', msg.message || 'Camera paused by OS app');
+          } else if (msg.type === 'SNAPSHOT_CAPTURED' && msg.snapshotDataUrl) {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              lastSnapshotDataUrl: msg.snapshotDataUrl || prev.lastSnapshotDataUrl,
+            }));
+          } else if (msg.type === 'VAULT_LIST_RES' && msg.vaultItems) {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              remoteVaultItems: msg.vaultItems || [],
+            }));
+          } else if (msg.type === 'VAULT_ITEM_CHUNK' && msg.vaultTransfer) {
+            const tr = msg.vaultTransfer;
+            const existing = transferBufRef.current.get(tr.itemId) || {
+              roomId,
+              chunks: new Array<string>(tr.totalChunks),
+              received: 0,
+              totalChunks: tr.totalChunks,
+              meta: tr,
+            };
+            if (!existing.chunks[tr.chunkIndex]) {
+              existing.chunks[tr.chunkIndex] = tr.dataB64Chunk;
+              existing.received += 1;
+            }
+            if (tr.thumbnailDataUrl && !existing.meta.thumbnailDataUrl) {
+              existing.meta.thumbnailDataUrl = tr.thumbnailDataUrl;
+            }
+            transferBufRef.current.set(tr.itemId, existing);
+
+            const pct = Math.min(100, Math.round((existing.received / tr.totalChunks) * 100));
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              remoteTransfers: {
+                ...prev.remoteTransfers,
+                [tr.itemId]: {progress: pct, loading: existing.received < tr.totalChunks},
+              },
+            }));
+
+            if (existing.received >= tr.totalChunks) {
+              const fullB64 = existing.chunks.join('');
+              const bin = atob(fullB64);
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const blob = new Blob([bytes], {type: tr.mimeType});
+              const isImg = tr.mimeType.startsWith('image/');
+              const fullItem: VaultMediaItem = {
+                id: `remote_${tr.itemId}`,
+                cameraRoomId: roomId,
+                cameraLabel: tr.cameraLabel || peer.label,
+                kind: tr.kind,
+                trigger: tr.trigger,
+                timestamp: tr.timestamp,
+                durationSec: tr.durationSec,
+                sizeBytes: blob.size,
+                mimeType: tr.mimeType,
+                locked: false,
+                thumbnailDataUrl: existing.meta.thumbnailDataUrl,
+                dataUrl: isImg ? `data:${tr.mimeType};base64,${fullB64}` : undefined,
+                blob: isImg ? undefined : blob,
+                note: 'Pulled remotely from Camera Vault',
+                source: 'monitor',
+              };
+              await saveVaultItem(fullItem);
+              onVaultSavedRef.current?.();
+              existing.resolve?.(fullItem);
+              transferBufRef.current.delete(tr.itemId);
+            }
+          } else if (msg.type === 'TALK_MUTEX_DENIED') {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              isTalking: false,
+              talkDeniedReason: msg.message || 'Another Monitor is talking',
+            }));
+            window.setTimeout(() => {
+              patchSlot(roomId, (prev) => ({...prev, talkDeniedReason: null}));
+            }, 3000);
+          }
+        } catch {}
+      };
+    },
+    [patchSlot, pushAlert, sendCommand]
+  );
+
   const connectCameraSlot = useCallback(
     async (peer: PairedCameraPeer) => {
       teardownConnection(peer.roomId);
 
       const initial = slotsRef.current[peer.roomId] || makeInitialSlot(peer);
       const conn: InternalSlotConn = {
+        disposed: false,
         ws: null,
         pc: null,
         dc: null,
         crypto: null,
         cameraClientId: null,
+        remoteDescSet: false,
+        pendingIce: [],
         monitorRec: null,
         monitorRecChunks: [],
         monitorRecStartedAt: 0,
         talkStream: null,
         talkSender: null,
         reconnectTimer: null,
+        wsReconnectTimer: null,
+        heartbeatTimer: null,
+        offerWatchdogTimer: null,
+        iceRecoveryTimer: null,
+        lastPongAt: Date.now(),
         lastBytesReceived: 0,
         lastBytesAt: 0,
-        slotState: {...initial, status: 'connecting', errorMessage: null},
+        slotState: {
+          ...initial,
+          status: 'connecting',
+          linkPhase: 'relay_connecting',
+          errorMessage: null,
+        },
       };
       connsRef.current.set(peer.roomId, conn);
       patchSlot(peer.roomId, (prev) => ({
         ...prev,
         status: 'connecting',
+        linkPhase: 'relay_connecting',
         errorMessage: null,
       }));
 
       const ctx = await createRoomCryptoContext(peer.roomId, peer.accessKey);
+      if (conn.disposed) return;
       conn.crypto = ctx;
 
-      const ws = new WebSocket(resolveRelayWsUrl());
-      conn.ws = ws;
-
       let retryAttempt = 0;
-      const scheduleRetry = () => {
-        if (!connsRef.current.has(peer.roomId)) return;
+
+      const scheduleFullRetry = (reason?: string) => {
+        if (conn.disposed || !connsRef.current.has(peer.roomId)) return;
         const currentSlot = slotsRef.current[peer.roomId];
         if (!currentSlot?.autoReconnect) return;
         if (conn.reconnectTimer !== null) return;
-        const delay = Math.min(30000, Math.round(2500 * Math.pow(1.5, Math.min(retryAttempt, 5))));
+        const delay = Math.min(20000, Math.round(1800 * Math.pow(1.45, Math.min(retryAttempt, 5))));
         retryAttempt += 1;
+        patchSlot(peer.roomId, (prev) => ({
+          ...prev,
+          status: 'reconnecting',
+          linkPhase: 'recovering',
+          errorMessage: reason || prev.errorMessage || 'Reconnecting automatically...',
+        }));
         conn.reconnectTimer = window.setTimeout(() => {
           conn.reconnectTimer = null;
+          if (conn.disposed) return;
           const latestPeer = getPairedCameras().find((p) => p.roomId === peer.roomId);
           if (latestPeer) void connectCameraSlot(latestPeer);
         }, delay);
       };
 
-      const startPeerOffer = async (targetCameraId: string) => {
+      const startPeerOffer = async (targetCameraId: string, useIceRestart = false) => {
+        if (conn.disposed) return;
         conn.cameraClientId = targetCameraId;
-        if (conn.pc) {
-          try {
-            conn.pc.close();
-          } catch {}
-        }
-        const pc = new RTCPeerConnection(getProductionRtcConfig());
-        conn.pc = pc;
 
-        // Add transceivers so Monitor receives video+audio even before local mic attached
-        pc.addTransceiver('video', {direction: 'recvonly'});
-        pc.addTransceiver('audio', {direction: 'sendrecv'});
-
-        const remoteMedia = new MediaStream();
-        pc.ontrack = (ev) => {
-          ev.streams[0]?.getTracks().forEach((t) => {
-            if (!remoteMedia.getTracks().some((e) => e.id === t.id)) {
-              remoteMedia.addTrack(t);
-            }
-          });
-          if (ev.track && !remoteMedia.getTracks().some((e) => e.id === ev.track.id)) {
-            remoteMedia.addTrack(ev.track);
+        if (!useIceRestart || !conn.pc || conn.pc.signalingState === 'closed') {
+          if (conn.pc) {
+            try {
+              conn.pc.close();
+            } catch {}
           }
-          patchSlot(peer.roomId, (prev) => ({
-            ...prev,
-            remoteStream: new MediaStream(remoteMedia.getTracks()),
-            status: 'connected',
-            errorMessage: null,
-          }));
-        };
+          conn.remoteDescSet = false;
+          conn.pendingIce = [];
 
-        const dc = pc.createDataChannel('chronocam-ctrl', {ordered: true});
-        conn.dc = dc;
+          const rtcCfg = await getAsyncProductionRtcConfig();
+          if (conn.disposed) return;
+          const pc = new RTCPeerConnection(rtcCfg);
+          conn.pc = pc;
 
-        dc.onopen = async () => {
-          patchSlot(peer.roomId, (prev) => ({
-            ...prev,
-            status: 'connected',
-            errorMessage: null,
-            lastUpdatedAt: Date.now(),
-          }));
-          // Record trusted lastConnectedAt
-          upsertPairedCamera({...peer, lastConnectedAt: Date.now()});
-          setPairedList(getPairedCameras());
-          void sendCommand(peer.roomId, 'REQUEST_HEALTH');
-          void sendCommand(peer.roomId, 'VAULT_LIST_REQ');
-        };
+          pc.addTransceiver('video', {direction: 'recvonly'});
+          pc.addTransceiver('audio', {direction: 'sendrecv'});
 
-        dc.onmessage = async (mEv) => {
-          try {
-            const parsed = JSON.parse(mEv.data);
-            if (!isEncryptedEnvelope(parsed)) return;
-            const msg = await ctx.decrypt<CameraProtocolMessage>(parsed);
-            if (!msg) return;
-
-            if (msg.type === 'POLICY_AND_HEALTH') {
-              patchSlot(peer.roomId, (prev) => {
-                // Only apply remote policy if version >= ours
-                const nextPolicy =
-                  msg.policy &&
-                  (!prev.policy || msg.policy.policyVersion >= prev.policy.policyVersion)
-                    ? msg.policy
-                    : prev.policy;
-                return {
-                  ...prev,
-                  policy: nextPolicy,
-                  health: msg.health || prev.health,
-                  label: nextPolicy?.cameraName || msg.health?.cameraName || prev.label,
-                  status: 'connected',
-                  lastUpdatedAt: Date.now(),
-                };
-              });
-            } else if (msg.type === 'MOTION_ALERT') {
-              const name = slotsRef.current[peer.roomId]?.label || peer.label;
-              patchSlot(peer.roomId, (prev) => ({...prev, lastMotionAt: msg.timestamp}));
-              pushAlert(peer.roomId, name, 'motion', msg.message || 'Motion detected');
-            } else if (msg.type === 'THEFT_ALERT') {
-              const name = slotsRef.current[peer.roomId]?.label || peer.label;
-              patchSlot(peer.roomId, (prev) => ({...prev, lastTheftAt: msg.timestamp}));
-              pushAlert(peer.roomId, name, 'theft', msg.message || 'Anti-theft triggered!');
-            } else if (msg.type === 'CONTENTION_ALERT') {
-              const name = slotsRef.current[peer.roomId]?.label || peer.label;
-              pushAlert(peer.roomId, name, 'contention', msg.message || 'Camera paused by OS app');
-            } else if (msg.type === 'SNAPSHOT_CAPTURED' && msg.snapshotDataUrl) {
-              patchSlot(peer.roomId, (prev) => ({
-                ...prev,
-                lastSnapshotDataUrl: msg.snapshotDataUrl || prev.lastSnapshotDataUrl,
-              }));
-            } else if (msg.type === 'VAULT_LIST_RES' && msg.vaultItems) {
-              patchSlot(peer.roomId, (prev) => ({
-                ...prev,
-                remoteVaultItems: msg.vaultItems || [],
-              }));
-            } else if (msg.type === 'VAULT_ITEM_CHUNK' && msg.vaultTransfer) {
-              const tr = msg.vaultTransfer;
-              const existing = transferBufRef.current.get(tr.itemId) || {
-                chunks: new Array<string>(tr.totalChunks),
-                received: 0,
-                totalChunks: tr.totalChunks,
-                meta: tr,
-              };
-              if (!existing.chunks[tr.chunkIndex]) {
-                existing.chunks[tr.chunkIndex] = tr.dataB64Chunk;
-                existing.received += 1;
+          const remoteMedia = new MediaStream();
+          pc.ontrack = (ev) => {
+            if (conn.disposed) return;
+            ev.streams[0]?.getTracks().forEach((t) => {
+              if (!remoteMedia.getTracks().some((e) => e.id === t.id)) {
+                remoteMedia.addTrack(t);
               }
-              if (tr.thumbnailDataUrl && !existing.meta.thumbnailDataUrl) {
-                existing.meta.thumbnailDataUrl = tr.thumbnailDataUrl;
-              }
-              transferBufRef.current.set(tr.itemId, existing);
-
-              const pct = Math.min(100, Math.round((existing.received / tr.totalChunks) * 100));
-              patchSlot(peer.roomId, (prev) => ({
-                ...prev,
-                remoteTransfers: {
-                  ...prev.remoteTransfers,
-                  [tr.itemId]: {progress: pct, loading: existing.received < tr.totalChunks},
-                },
-              }));
-
-              if (existing.received >= tr.totalChunks) {
-                const fullB64 = existing.chunks.join('');
-                const bin = atob(fullB64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                const blob = new Blob([bytes], {type: tr.mimeType});
-                const isImg = tr.mimeType.startsWith('image/');
-                const fullItem: VaultMediaItem = {
-                  id: `remote_${tr.itemId}`,
-                  cameraRoomId: peer.roomId,
-                  cameraLabel: tr.cameraLabel || peer.label,
-                  kind: tr.kind,
-                  trigger: tr.trigger,
-                  timestamp: tr.timestamp,
-                  durationSec: tr.durationSec,
-                  sizeBytes: blob.size,
-                  mimeType: tr.mimeType,
-                  locked: false,
-                  thumbnailDataUrl: existing.meta.thumbnailDataUrl,
-                  dataUrl: isImg ? `data:${tr.mimeType};base64,${fullB64}` : undefined,
-                  blob: isImg ? undefined : blob,
-                  note: 'Pulled remotely from Camera Vault',
-                  source: 'monitor',
-                };
-                await saveVaultItem(fullItem);
-                onVaultSavedRef.current?.();
-                existing.resolve?.(fullItem);
-                transferBufRef.current.delete(tr.itemId);
-              }
-            } else if (msg.type === 'TALK_MUTEX_DENIED') {
-              patchSlot(peer.roomId, (prev) => ({
-                ...prev,
-                isTalking: false,
-                talkDeniedReason: msg.message || 'Another Monitor is talking',
-              }));
-              window.setTimeout(() => {
-                patchSlot(peer.roomId, (prev) => ({...prev, talkDeniedReason: null}));
-              }, 3000);
+            });
+            if (ev.track && !remoteMedia.getTracks().some((e) => e.id === ev.track.id)) {
+              remoteMedia.addTrack(ev.track);
             }
-          } catch {}
-        };
+            patchSlot(peer.roomId, (prev) => ({
+              ...prev,
+              remoteStream: new MediaStream(remoteMedia.getTracks()),
+              status: 'connected',
+              linkPhase: 'connected',
+              errorMessage: null,
+            }));
+          };
 
-        pc.onicecandidate = async (candEv) => {
-          if (candEv.candidate && ws.readyState === WebSocket.OPEN && conn.cameraClientId) {
-            const env = await ctx.encrypt({kind: 'ice', candidate: candEv.candidate});
-            ws.send(
+          const dc = pc.createDataChannel('chronocam-ctrl', {ordered: true});
+          conn.dc = dc;
+          attachDataChannelHandlers(peer.roomId, peer, conn, ctx, dc);
+
+          pc.onicecandidate = async (candEv) => {
+            if (
+              !conn.disposed &&
+              candEv.candidate &&
+              conn.ws?.readyState === WebSocket.OPEN &&
+              conn.cameraClientId
+            ) {
+              const env = await ctx.encrypt({kind: 'ice', candidate: candEv.candidate});
+              conn.ws.send(
+                JSON.stringify({
+                  type: 'encrypted-signal',
+                  targetClientId: conn.cameraClientId,
+                  envelope: env,
+                })
+              );
+            }
+          };
+
+          pc.oniceconnectionstatechange = () => {
+            if (conn.disposed) return;
+            if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+              if (conn.iceRecoveryTimer !== null) {
+                clearTimeout(conn.iceRecoveryTimer);
+                conn.iceRecoveryTimer = null;
+              }
+              retryAttempt = 0;
+              patchSlot(peer.roomId, (prev) => ({
+                ...prev,
+                status: 'connected',
+                linkPhase: 'connected',
+                errorMessage: null,
+              }));
+            } else if (pc.iceConnectionState === 'disconnected') {
+              patchSlot(peer.roomId, (prev) => ({
+                ...prev,
+                linkPhase: 'recovering',
+                errorMessage: 'Network hiccup — attempting fast ICE recovery...',
+              }));
+              if (conn.iceRecoveryTimer === null) {
+                conn.iceRecoveryTimer = window.setTimeout(() => {
+                  conn.iceRecoveryTimer = null;
+                  if (conn.disposed) return;
+                  if (pc.iceConnectionState === 'disconnected' && conn.cameraClientId && conn.ws?.readyState === WebSocket.OPEN) {
+                    void startPeerOffer(conn.cameraClientId, true);
+                  } else if (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+                    scheduleFullRetry('Signal interrupted — reconnecting automatically...');
+                  }
+                }, 3200);
+              }
+            } else if (pc.iceConnectionState === 'failed') {
+              scheduleFullRetry('ICE negotiation failed — switching path & retrying...');
+            }
+          };
+
+          pc.onconnectionstatechange = () => {
+            if (conn.disposed) return;
+            if (pc.connectionState === 'connected') {
+              retryAttempt = 0;
+              patchSlot(peer.roomId, (prev) => ({
+                ...prev,
+                status: 'connected',
+                linkPhase: 'connected',
+                errorMessage: null,
+              }));
+            } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+              scheduleFullRetry('Peer connection closed — reconnecting...');
+            }
+          };
+        }
+
+        const activePc = conn.pc;
+        if (!activePc) return;
+
+        patchSlot(peer.roomId, (prev) => ({
+          ...prev,
+          status: prev.status === 'connected' ? 'connected' : 'connecting',
+          linkPhase: 'negotiating',
+          errorMessage: useIceRestart ? 'Refreshing P2P path...' : null,
+        }));
+
+        if (conn.offerWatchdogTimer !== null) {
+          clearTimeout(conn.offerWatchdogTimer);
+        }
+        conn.offerWatchdogTimer = window.setTimeout(() => {
+          conn.offerWatchdogTimer = null;
+          if (conn.disposed) return;
+          if (slotsRef.current[peer.roomId]?.status !== 'connected') {
+            scheduleFullRetry('Handshake timed out — retrying connection...');
+          }
+        }, 12_000);
+
+        try {
+          const offer = await activePc.createOffer(useIceRestart ? {iceRestart: true} : undefined);
+          await activePc.setLocalDescription(offer);
+          const env = await ctx.encrypt({
+            kind: 'offer',
+            sdp: offer,
+            monitorId: deviceInfo.deviceId,
+            monitorName: deviceInfo.deviceName,
+          });
+          if (conn.ws?.readyState === WebSocket.OPEN) {
+            conn.ws.send(
               JSON.stringify({
                 type: 'encrypted-signal',
-                targetClientId: conn.cameraClientId,
+                targetClientId: targetCameraId,
                 envelope: env,
               })
             );
           }
+        } catch {
+          scheduleFullRetry('Failed creating connection offer — retrying...');
+        }
+      };
+
+      const openRelayWebSocket = () => {
+        if (conn.disposed) return;
+        const ws = new WebSocket(resolveRelayWsUrl());
+        conn.ws = ws;
+        conn.lastPongAt = Date.now();
+
+        ws.onopen = () => {
+          if (conn.disposed || conn.ws !== ws) return;
+          conn.lastPongAt = Date.now();
+          patchSlot(peer.roomId, (prev) => ({
+            ...prev,
+            linkPhase: prev.status === 'connected' ? 'connected' : 'waiting_peer',
+            errorMessage:
+              prev.status === 'connected' ? null : 'Relay linked — waiting for Camera unit...',
+          }));
+          ws.send(JSON.stringify({type: 'join', roomId: peer.roomId, role: 'controller'}));
         };
 
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+        ws.onmessage = async (ev) => {
+          if (conn.disposed) return;
+          conn.lastPongAt = Date.now();
+          let raw: Record<string, unknown>;
+          try {
+            raw = JSON.parse(ev.data);
+          } catch {
+            return;
+          }
+          if (raw.type === 'pong') return;
+
+          const fromId = typeof raw.fromClientId === 'string' ? raw.fromClientId : '';
+
+          if (raw.type === 'peer-joined' && raw.role === 'camera' && typeof raw.clientId === 'string') {
+            await startPeerOffer(raw.clientId, false);
+          } else if (raw.type === 'peer-left' && raw.role === 'camera') {
             patchSlot(peer.roomId, (prev) => ({
               ...prev,
               status: 'reconnecting',
-              errorMessage: 'Signal interrupted — reconnecting automatically...',
+              linkPhase: 'waiting_peer',
+              remoteStream: null,
+              errorMessage: 'Camera offline or asleep — waiting for reconnection...',
             }));
-            scheduleRetry();
+          } else if (raw.type === 'encrypted-signal' && isEncryptedEnvelope(raw.envelope) && fromId) {
+            const inner = await ctx.decrypt<Record<string, unknown>>(
+              raw.envelope as EncryptedEnvelope
+            );
+            if (!inner || !conn.pc) return;
+            if (inner.kind === 'answer' && inner.sdp) {
+              try {
+                await conn.pc.setRemoteDescription(
+                  new RTCSessionDescription(inner.sdp as RTCSessionDescriptionInit)
+                );
+                conn.remoteDescSet = true;
+                for (const queued of conn.pendingIce) {
+                  await conn.pc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+                }
+                conn.pendingIce = [];
+                if (inner.policy) {
+                  patchSlot(peer.roomId, (prev) => ({
+                    ...prev,
+                    policy: inner.policy as CameraPolicy,
+                    label: (inner.policy as CameraPolicy).cameraName || prev.label,
+                  }));
+                }
+              } catch {}
+            } else if (inner.kind === 'ice' && inner.candidate) {
+              const cand = inner.candidate as RTCIceCandidateInit;
+              if (conn.remoteDescSet) {
+                await conn.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+              } else {
+                conn.pendingIce.push(cand);
+              }
+            }
           }
         };
 
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        const env = await ctx.encrypt({
-          kind: 'offer',
-          sdp: offer,
-          monitorId: deviceInfo.deviceId,
-          monitorName: deviceInfo.deviceName,
-        });
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            JSON.stringify({
-              type: 'encrypted-signal',
-              targetClientId: targetCameraId,
-              envelope: env,
-            })
-          );
-        }
-      };
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({type: 'join', roomId: peer.roomId, role: 'controller'}));
-      };
-
-      ws.onmessage = async (ev) => {
-        let raw: Record<string, unknown>;
-        try {
-          raw = JSON.parse(ev.data);
-        } catch {
-          return;
-        }
-        const fromId = typeof raw.fromClientId === 'string' ? raw.fromClientId : '';
-
-        if (raw.type === 'peer-joined' && raw.role === 'camera' && typeof raw.clientId === 'string') {
-          await startPeerOffer(raw.clientId);
-        } else if (raw.type === 'peer-left' && raw.role === 'camera') {
+        ws.onerror = () => {
+          if (conn.disposed) return;
           patchSlot(peer.roomId, (prev) => ({
             ...prev,
-            status: 'reconnecting',
-            remoteStream: null,
-            errorMessage: 'Camera offline or asleep — waiting for reconnection...',
+            status: prev.status === 'connected' ? 'connected' : 'reconnecting',
+            linkPhase: prev.status === 'connected' ? 'connected' : 'recovering',
+            errorMessage:
+              prev.status === 'connected' ? prev.errorMessage : 'Relay unreachable — retrying...',
           }));
-        } else if (raw.type === 'encrypted-signal' && isEncryptedEnvelope(raw.envelope) && fromId) {
-          const inner = await ctx.decrypt<Record<string, unknown>>(
-            raw.envelope as EncryptedEnvelope
-          );
-          if (!inner || !conn.pc) return;
-          if (inner.kind === 'answer' && inner.sdp) {
-            await conn.pc.setRemoteDescription(
-              new RTCSessionDescription(inner.sdp as RTCSessionDescriptionInit)
-            );
-            if (inner.policy) {
-              patchSlot(peer.roomId, (prev) => ({
-                ...prev,
-                policy: inner.policy as CameraPolicy,
-                label: (inner.policy as CameraPolicy).cameraName || prev.label,
-              }));
-            }
-          } else if (inner.kind === 'ice' && inner.candidate) {
-            await conn.pc
-              .addIceCandidate(new RTCIceCandidate(inner.candidate as RTCIceCandidateInit))
-              .catch(() => {});
+        };
+
+        ws.onclose = () => {
+          if (conn.disposed || conn.ws !== ws) return;
+          const slot = slotsRef.current[peer.roomId];
+          // Even if P2P stream is active, quietly keep signaling WS alive in background!
+          if (slot?.status === 'connected') {
+            conn.wsReconnectTimer = window.setTimeout(() => {
+              conn.wsReconnectTimer = null;
+              if (!conn.disposed) openRelayWebSocket();
+            }, 3000);
+          } else {
+            scheduleFullRetry('Relay disconnected — reconnecting automatically...');
+          }
+        };
+      };
+
+      openRelayWebSocket();
+
+      // Application-level 15s heartbeat detects dead mobile/proxy sockets promptly
+      conn.heartbeatTimer = window.setInterval(() => {
+        if (conn.disposed) return;
+        const now = Date.now();
+        if (conn.ws?.readyState === WebSocket.OPEN) {
+          if (now - conn.lastPongAt > 38_000) {
+            try {
+              conn.ws.close();
+            } catch {}
+          } else {
+            try {
+              conn.ws.send(JSON.stringify({type: 'ping'}));
+            } catch {}
           }
         }
-      };
-
-      ws.onerror = () => {
-        patchSlot(peer.roomId, (prev) => ({
-          ...prev,
-          status: 'reconnecting',
-          errorMessage: 'Relay unreachable — retrying...',
-        }));
-        scheduleRetry();
-      };
-
-      ws.onclose = () => {
-        const slot = slotsRef.current[peer.roomId];
-        if (slot && slot.status !== 'connected') {
-          scheduleRetry();
-        }
-      };
+      }, 15_000);
     },
-    [deviceInfo.deviceId, deviceInfo.deviceName, patchSlot, pushAlert, sendCommand, teardownConnection]
+    [attachDataChannelHandlers, deviceInfo.deviceId, deviceInfo.deviceName, patchSlot, teardownConnection]
   );
 
   // Auto-connect trusted cameras when enabled
@@ -582,12 +813,13 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     }
   }, [connectCameraSlot, enabled]);
 
-  // Real WebRTC Telemetry (RTT Latency + Bitrate) & Monitor Rec Duration Ticker (1.5s)
+  // Real WebRTC Telemetry (RTT Latency + Bitrate) & Monitor Rec Duration Ticker (1.5s, paused when hidden)
   useEffect(() => {
     if (!enabled) return;
     const iv = window.setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       for (const [roomId, conn] of connsRef.current.entries()) {
-        // Update Monitor-local recording duration
+        if (conn.disposed) continue;
         if (conn.monitorRec && conn.monitorRec.state === 'recording') {
           const sec = Math.max(0, Math.round((Date.now() - conn.monitorRecStartedAt) / 1000));
           patchSlot(roomId, (prev) => ({...prev, monitorRecDurationSec: sec}));
@@ -598,10 +830,15 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           const stats = await conn.pc.getStats();
           let rttMs: number | null = null;
           let bitrateKbps: number | null = null;
+          let activeLocalId: string | null = null;
+          let candidateType: string | null = null;
           stats.forEach((report) => {
             if (report.type === 'candidate-pair' && report.state === 'succeeded') {
               if (typeof report.currentRoundTripTime === 'number') {
                 rttMs = Math.round(report.currentRoundTripTime * 1000);
+              }
+              if (typeof report.localCandidateId === 'string') {
+                activeLocalId = report.localCandidateId;
               }
             }
             if (report.type === 'inbound-rtp' && report.kind === 'video') {
@@ -615,11 +852,25 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
               conn.lastBytesAt = now;
             }
           });
-          if (rttMs !== null || bitrateKbps !== null) {
+          if (activeLocalId) {
+            const candReport = stats.get(activeLocalId) as {candidateType?: string} | undefined;
+            if (candReport?.candidateType) candidateType = candReport.candidateType;
+          }
+          const resolvedPath: MonitorCameraSlot['networkPath'] =
+            candidateType === 'relay'
+              ? 'turn'
+              : candidateType === 'srflx' || candidateType === 'prflx'
+                ? 'p2p'
+                : candidateType === 'host'
+                  ? 'lan'
+                  : 'unknown';
+
+          if (rttMs !== null || bitrateKbps !== null || resolvedPath !== 'unknown') {
             patchSlot(roomId, (prev) => ({
               ...prev,
               measuredRttMs: rttMs ?? prev.measuredRttMs,
               measuredBitrateKbps: bitrateKbps ?? prev.measuredBitrateKbps,
+              networkPath: resolvedPath !== 'unknown' ? resolvedPath : prev.networkPath,
             }));
           }
         } catch {}
@@ -662,7 +913,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     [connectCameraSlot]
   );
 
-  // Pair cleanly using the Camera's 6-Digit Offline PIN over local LAN WS discovery
+  // Pair cleanly using the Camera's 6-Digit Offline PIN with periodic hello retries
   const pairViaOfflinePin = useCallback(
     async (sixDigitPin: string, customLabel?: string): Promise<{ok: boolean; error?: string}> => {
       const cleanPin = sixDigitPin.replace(/\D/g, '').slice(0, 6);
@@ -673,11 +924,13 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       return new Promise((resolve) => {
         const ws = new WebSocket(resolveRelayWsUrl());
         let settled = false;
+        let retryInterval: number | null = null;
 
         const done = (res: {ok: boolean; error?: string}) => {
           if (settled) return;
           settled = true;
           clearTimeout(timeout);
+          if (retryInterval !== null) clearInterval(retryInterval);
           try {
             ws.close();
           } catch {}
@@ -687,17 +940,20 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         const timeout = window.setTimeout(() => {
           done({
             ok: false,
-            error: 'No Camera responded to that 6-digit PIN. Verify both devices are awake on the same network.',
+            error:
+              'No Camera responded to that 6-digit PIN. Verify Camera Unit is turned On and connected to the same Relay/Wi-Fi.',
           });
-        }, 6500);
+        }, 9000);
 
         ws.onopen = () => {
           ws.send(JSON.stringify({type: 'join', roomId: `pin_${cleanPin}`, role: 'controller'}));
-          window.setTimeout(() => {
-            if (ws.readyState === WebSocket.OPEN) {
+          const sendHello = () => {
+            if (!settled && ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({type: 'offline-pin-hello', pin: cleanPin}));
             }
-          }, 180);
+          };
+          window.setTimeout(sendHello, 150);
+          retryInterval = window.setInterval(sendHello, 1200);
         };
 
         ws.onmessage = async (ev) => {
@@ -724,7 +980,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         };
 
         ws.onerror = () => {
-          done({ok: false, error: 'Unable to open discovery socket. Try Offline QR mode.'});
+          done({ok: false, error: 'Unable to reach discovery Relay. Check Relay URL or try Direct QR mode.'});
         };
       });
     },
@@ -825,7 +1081,6 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       const slot = slotsRef.current[roomId];
       if (!slot) return;
       playShutterSound();
-      // Grab local monitor video frame immediately AND trigger camera capture
       const snapUrl = await captureThumbnailFromStream(slot.remoteStream);
       if (snapUrl) {
         await saveVaultItem({
@@ -840,7 +1095,10 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           locked: false,
           thumbnailDataUrl: snapUrl,
           dataUrl: snapUrl,
-          note: slot.isMonitorRecording || slot.health?.isRecording ? 'Mid-recording snapshot' : 'Live Monitor snapshot',
+          note:
+            slot.isMonitorRecording || slot.health?.isRecording
+              ? 'Mid-recording snapshot'
+              : 'Live Monitor snapshot',
           source: 'monitor',
         });
         patchSlot(roomId, (prev) => ({...prev, lastSnapshotDataUrl: snapUrl}));
@@ -859,11 +1117,15 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       const ok = await sendCommand(roomId, 'HOLD_TALK_START');
       if (!ok) return;
       try {
-        const mic = await navigator.mediaDevices.getUserMedia({audio: true});
+        const mic = await navigator.mediaDevices.getUserMedia({
+          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+        });
         const track = mic.getAudioTracks()[0];
         if (!track) return;
         conn.talkStream = mic;
-        const sender = conn.pc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
+        const sender = conn.pc
+          .getSenders()
+          .find((s) => s.track?.kind === 'audio' || (!s.track && s.dtmf !== undefined));
         if (sender) {
           await sender.replaceTrack(track);
           conn.talkSender = sender;
@@ -873,6 +1135,14 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         patchSlot(roomId, (prev) => ({...prev, isTalking: true, talkDeniedReason: null}));
       } catch {
         await sendCommand(roomId, 'HOLD_TALK_END');
+        patchSlot(roomId, (prev) => ({
+          ...prev,
+          isTalking: false,
+          talkDeniedReason: 'Microphone access denied — allow mic for Intercom.',
+        }));
+        window.setTimeout(() => {
+          patchSlot(roomId, (prev) => ({...prev, talkDeniedReason: null}));
+        }, 3500);
       }
     },
     [patchSlot, sendCommand]
@@ -921,7 +1191,6 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
     if (prev) setFocusedRoomId(prev.roomId);
   }, [focusedRoomId, slots]);
 
-  // Fleet-wide Arm / Disarm / Siren Silence actions
   const setFleetArmStatus = useCallback(
     async (status: 'armed' | 'scheduled' | 'disarmed') => {
       await Promise.all(
@@ -940,6 +1209,12 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         .map((s) => sendCommand(s.roomId, 'SET_SIREN', {enabled: false}))
     );
   }, [sendCommand, slots]);
+
+  const reconnectAll = useCallback(() => {
+    for (const peer of getPairedCameras()) {
+      void connectCameraSlot(peer);
+    }
+  }, [connectCameraSlot]);
 
   // Instant retry when device regains internet / Wi-Fi
   useEffect(() => {
@@ -993,7 +1268,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           res();
           return;
         }
-        const t = window.setTimeout(res, 2200);
+        const t = window.setTimeout(res, 3400);
         pc.onicegatheringstatechange = () => {
           if (pc.iceGatheringState === 'complete') {
             clearTimeout(t);
@@ -1050,19 +1325,28 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         const slotInit: MonitorCameraSlot = {
           ...makeInitialSlot(peer),
           status: 'connecting',
+          linkPhase: 'negotiating',
         };
         const conn: InternalSlotConn = {
+          disposed: false,
           ws: null,
           pc: pending.pc,
           dc: pending.dc,
           crypto: ctx,
           cameraClientId: 'direct',
+          remoteDescSet: true,
+          pendingIce: [],
           monitorRec: null,
           monitorRecChunks: [],
           monitorRecStartedAt: 0,
           talkStream: null,
           talkSender: null,
           reconnectTimer: null,
+          wsReconnectTimer: null,
+          heartbeatTimer: null,
+          offerWatchdogTimer: null,
+          iceRecoveryTimer: null,
+          lastPongAt: Date.now(),
           lastBytesReceived: 0,
           lastBytesAt: 0,
           slotState: slotInit,
@@ -1072,6 +1356,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         setFocusedRoomId(roomId);
 
         pending.pc.ontrack = (ev) => {
+          if (conn.disposed) return;
           ev.streams[0]?.getTracks().forEach((t) => {
             if (!pending.remoteMedia.getTracks().some((e) => e.id === t.id)) {
               pending.remoteMedia.addTrack(t);
@@ -1084,39 +1369,25 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
             ...prev,
             remoteStream: new MediaStream(pending.remoteMedia.getTracks()),
             status: 'connected',
+            linkPhase: 'connected',
             errorMessage: null,
           }));
         };
 
-        pending.dc.onopen = () => {
-          patchSlot(roomId, (prev) => ({...prev, status: 'connected', errorMessage: null}));
-          void sendCommand(roomId, 'REQUEST_HEALTH');
-          void sendCommand(roomId, 'VAULT_LIST_REQ');
+        pending.pc.onconnectionstatechange = () => {
+          if (conn.disposed) return;
+          if (pending.pc.connectionState === 'failed' || pending.pc.connectionState === 'closed') {
+            patchSlot(roomId, (prev) => ({
+              ...prev,
+              status: 'reconnecting',
+              linkPhase: 'recovering',
+              errorMessage: 'Direct hotspot session ended — retry via Relay or re-scan Direct QR.',
+            }));
+          }
         };
 
-        pending.dc.onmessage = async (mEv) => {
-          try {
-            const raw = JSON.parse(mEv.data);
-            if (!isEncryptedEnvelope(raw)) return;
-            const msg = await ctx.decrypt<CameraProtocolMessage>(raw);
-            if (!msg) return;
-            if (msg.type === 'POLICY_AND_HEALTH') {
-              patchSlot(roomId, (prev) => ({
-                ...prev,
-                policy: msg.policy || prev.policy,
-                health: msg.health || prev.health,
-                status: 'connected',
-                lastUpdatedAt: Date.now(),
-              }));
-            } else if (msg.type === 'MOTION_ALERT') {
-              pushAlert(roomId, camLabel, 'motion', msg.message || 'Motion detected');
-            } else if (msg.type === 'THEFT_ALERT') {
-              pushAlert(roomId, camLabel, 'theft', msg.message || 'Anti-Theft triggered');
-            } else if (msg.type === 'VAULT_LIST_RES' && msg.vaultItems) {
-              patchSlot(roomId, (prev) => ({...prev, remoteVaultItems: msg.vaultItems || []}));
-            }
-          } catch {}
-        };
+        // Full shared protocol handlers (includes Vault chunks, Snapshot, ACK, Contention!)
+        attachDataChannelHandlers(roomId, peer, conn, ctx, pending.dc);
 
         await pending.pc.setRemoteDescription(new RTCSessionDescription(parsed.sdp));
         pendingDirectRef.current = null;
@@ -1125,7 +1396,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
         return {ok: false, error: err instanceof Error ? err.message : 'Answer failed'};
       }
     },
-    [patchSlot, pushAlert, sendCommand]
+    [attachDataChannelHandlers, patchSlot]
   );
 
   return {
@@ -1143,6 +1414,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       const peer = getPairedCameras().find((p) => p.roomId === roomId);
       if (peer) void connectCameraSlot(peer);
     },
+    reconnectAll,
     removeCamera,
     updateRemotePolicy: (roomId: string, patch: Partial<CameraPolicy>) =>
       sendCommand(roomId, 'UPDATE_POLICY', {policyPatch: patch}),
@@ -1152,43 +1424,23 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
       sendCommand(roomId, 'TOGGLE_TORCH', {enabled}),
     setRemoteSiren: (roomId: string, enabled: boolean) =>
       sendCommand(roomId, 'SET_SIREN', {enabled}),
+    restartRemoteStream: (roomId: string) => sendCommand(roomId, 'RESTART_STREAM'),
+    triggerRemoteMotionTest: (roomId: string) => sendCommand(roomId, 'TEST_MOTION'),
     requestRemoteVaultList: (roomId: string) => sendCommand(roomId, 'VAULT_LIST_REQ'),
-    toggleRemoteVaultItemLock: (roomId: string, itemId: string) => {
-      const conn = connsRef.current.get(roomId);
-      if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) return Promise.resolve(false);
-      return (async () => {
-        const cmd: MonitorCommandPayload = {
-          cmdId: `vlock_${Date.now()}`,
-          monitorId: deviceInfo.deviceId,
-          monitorName: deviceInfo.deviceName,
-          type: 'VAULT_ITEM_LOCK',
-          itemId,
-        };
-        conn.dc!.send(JSON.stringify(await conn.crypto!.encrypt(cmd)));
-        return true;
-      })();
-    },
-    deleteRemoteVaultItem: (roomId: string, itemId: string) => {
-      const conn = connsRef.current.get(roomId);
-      if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) return Promise.resolve(false);
-      return (async () => {
-        const cmd: MonitorCommandPayload = {
-          cmdId: `vdel_${Date.now()}`,
-          monitorId: deviceInfo.deviceId,
-          monitorName: deviceInfo.deviceName,
-          type: 'VAULT_ITEM_DELETE',
-          itemId,
-        };
-        conn.dc!.send(JSON.stringify(await conn.crypto!.encrypt(cmd)));
-        return true;
-      })();
-    },
+    toggleRemoteVaultItemLock: (roomId: string, itemId: string) =>
+      sendCommand(roomId, 'VAULT_ITEM_LOCK', {itemId}),
+    deleteRemoteVaultItem: (roomId: string, itemId: string) =>
+      sendCommand(roomId, 'VAULT_ITEM_DELETE', {itemId}),
     pullRemoteVaultItem: async (roomId: string, itemId: string): Promise<VaultMediaItem | null> => {
       const conn = connsRef.current.get(roomId);
       if (!conn || !conn.dc || conn.dc.readyState !== 'open' || !conn.crypto) return null;
       return new Promise(async (resolve) => {
         const timer = window.setTimeout(() => {
           transferBufRef.current.delete(itemId);
+          patchSlot(roomId, (prev) => ({
+            ...prev,
+            remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 0, loading: false}},
+          }));
           resolve(null);
         }, 25000);
         const existing = transferBufRef.current.get(itemId);
@@ -1199,6 +1451,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           };
         } else {
           transferBufRef.current.set(itemId, {
+            roomId,
             chunks: [],
             received: 0,
             totalChunks: 1,
@@ -1223,14 +1476,7 @@ export function useMonitorFleet(options?: {enabled?: boolean; onVaultSaved?: () 
           ...prev,
           remoteTransfers: {...prev.remoteTransfers, [itemId]: {progress: 5, loading: true}},
         }));
-        const cmd: MonitorCommandPayload = {
-          cmdId: `vpul_${Date.now()}`,
-          monitorId: deviceInfo.deviceId,
-          monitorName: deviceInfo.deviceName,
-          type: 'VAULT_ITEM_DOWNLOAD_REQ',
-          itemId,
-        };
-        conn.dc!.send(JSON.stringify(await conn.crypto!.encrypt(cmd)));
+        await sendCommand(roomId, 'VAULT_ITEM_DOWNLOAD_REQ', {itemId});
       });
     },
     toggleMonitorRecording,

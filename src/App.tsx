@@ -28,6 +28,7 @@ export default function App() {
   const {isFullscreen, enterFullscreen, toggleFullscreen} = useFullscreen();
 
   const camera = useCameraNodeController({
+    isCameraPreviewVisible: currentMode === 'camera',
     onTheftLockToClock: () => {
       setCurrentMode('disguise');
     },
@@ -185,7 +186,10 @@ export default function App() {
             setPinModalMode('change');
             setPinModalOpen(true);
           }}
-          onRelayConfigUpdated={camera.reconnectRelay}
+          onRelayConfigUpdated={() => {
+            camera.reconnectRelay();
+            monitor.reconnectAll();
+          }}
         />
       )}
 
@@ -200,12 +204,15 @@ export default function App() {
           hardwareStatus={camera.hardwareStatus}
           contentionNotice={camera.contentionNotice}
           previewStream={camera.previewStream}
+          relayConnected={camera.relayConnected}
+          linkPhase={camera.linkPhase}
           torchOn={camera.torchOn}
           sirenActive={camera.sirenActive}
           isRecording={camera.isRecording}
           recordingDurationSec={camera.recordingDurationSec}
           postMotionRemainingSec={camera.postMotionRemainingSec}
           motionDetected={camera.motionDetected}
+          activeTalkHolder={camera.activeTalkHolder}
           autoDisguiseCountdownSec={autoDisguiseCountdownSec}
           onCancelAutoDisguise={resetActivity}
           onStartCamera={camera.startCamera}
@@ -216,9 +223,14 @@ export default function App() {
           onToggleTorch={camera.toggleTorch}
           onToggleSiren={camera.toggleSiren}
           onTriggerMotionTest={camera.triggerManualMotionTest}
+          onTriggerTheftTest={camera.triggerTheftTest}
           onRevokeMonitor={camera.revokeMonitor}
           onDeleteMonitor={camera.deleteMonitor}
           onAcceptDirectQrOffer={camera.acceptDirectQrOffer}
+          onForceRecoverHardware={camera.forceRecoverHardware}
+          onUnlockAudio={camera.unlockSpeakerAudio}
+          onReconnectRelay={camera.reconnectRelay}
+          onOpenVault={() => setCurrentMode('vault')}
           onBackToHub={() => setCurrentMode('hub')}
           onLockToClock={handleLockToClock}
           onStealthBlackout={handleStealthBlackout}
@@ -245,6 +257,8 @@ export default function App() {
           onCaptureSnapshot={monitor.captureMonitorSnapshot}
           onToggleTorch={monitor.toggleRemoteTorch}
           onSetSiren={monitor.setRemoteSiren}
+          onRestartRemoteStream={monitor.restartRemoteStream}
+          onTriggerRemoteMotionTest={monitor.triggerRemoteMotionTest}
           onStartHoldTalk={monitor.startHoldToTalk}
           onStopHoldTalk={monitor.stopHoldToTalk}
           onToggleSpeakerMute={monitor.toggleSlotSpeakerMute}

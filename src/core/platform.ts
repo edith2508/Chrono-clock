@@ -34,20 +34,37 @@ export function getRuntimeLabel(): 'apk' | 'browser' {
   return isAndroidApk() ? 'apk' : 'browser';
 }
 
+let cachedBatteryManager: { level: number; charging: boolean } | null = null;
+let batteryPromise: Promise<{ level: number; charging: boolean } | null> | null = null;
+
 export async function getBatteryHealth(): Promise<{
   batteryPct: number | null;
   isCharging: boolean | null;
 }> {
   try {
+    if (cachedBatteryManager) {
+      return {
+        batteryPct: Math.round(cachedBatteryManager.level * 100),
+        isCharging: Boolean(cachedBatteryManager.charging),
+      };
+    }
     const nav = navigator as Navigator & {
       getBattery?: () => Promise<{ level: number; charging: boolean }>;
     };
     if (nav.getBattery) {
-      const b = await nav.getBattery();
-      return {
-        batteryPct: Math.round(b.level * 100),
-        isCharging: Boolean(b.charging),
-      };
+      if (!batteryPromise) {
+        batteryPromise = nav.getBattery().then((b) => {
+          cachedBatteryManager = b;
+          return b;
+        }).catch(() => null);
+      }
+      const b = await batteryPromise;
+      if (b) {
+        return {
+          batteryPct: Math.round(b.level * 100),
+          isCharging: Boolean(b.charging),
+        };
+      }
     }
   } catch {}
   return { batteryPct: null, isCharging: null };

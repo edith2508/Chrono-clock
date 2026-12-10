@@ -134,7 +134,7 @@ export function useClockEngine(
       // 1. Timer countdown check
       if (timerState.isRunning && timerState.targetEndAt) {
         const rem = Math.max(0, Math.ceil((timerState.targetEndAt - nowMs) / 1000));
-        setTimerRemainingSec(rem);
+        setTimerRemainingSec((prev) => (prev === rem ? prev : rem));
         if (rem <= 0) {
           const soundId = settings?.timerSoundId || 'bell';
           const vol = settings?.soundVolume ?? 0.8;
@@ -213,7 +213,8 @@ export function useClockEngine(
       }
     };
 
-    const interval = window.setInterval(tick, 350);
+    const schedulerMs = timerState.isRunning || snoozeUntil !== null ? 350 : 1000;
+    const interval = window.setInterval(tick, schedulerMs);
     return () => clearInterval(interval);
   }, [
     alarms,
@@ -225,26 +226,45 @@ export function useClockEngine(
     timerState,
   ]);
 
-  // Smooth stopwatch display updater (60fps when on stopwatch tab, wall-clock accurate even away)
+  // Smooth stopwatch display updater (60fps when visible on stopwatch tab, paused cleanly when backgrounded)
   useEffect(() => {
     if (!swState.isRunning || !swState.startedAt) {
       setSwDisplayMs(swState.accumMs);
       return;
     }
+
     if (activeTab === 'stopwatch') {
       let raf = 0;
       const loop = () => {
-        setSwDisplayMs(swState.accumMs + (Date.now() - (swState.startedAt || Date.now())));
-        raf = requestAnimationFrame(loop);
+        if (document.visibilityState === 'visible') {
+          setSwDisplayMs(swState.accumMs + (Date.now() - (swState.startedAt || Date.now())));
+          raf = requestAnimationFrame(loop);
+        }
       };
-      raf = requestAnimationFrame(loop);
-      return () => cancelAnimationFrame(raf);
-    } else {
-      const iv = window.setInterval(() => {
-        setSwDisplayMs(swState.accumMs + (Date.now() - (swState.startedAt || Date.now())));
-      }, 1000);
-      return () => clearInterval(iv);
+      const onVis = () => {
+        if (document.visibilityState === 'visible') {
+          cancelAnimationFrame(raf);
+          raf = requestAnimationFrame(loop);
+        } else {
+          cancelAnimationFrame(raf);
+        }
+      };
+      if (document.visibilityState === 'visible') {
+        raf = requestAnimationFrame(loop);
+      }
+      document.addEventListener('visibilitychange', onVis);
+      return () => {
+        cancelAnimationFrame(raf);
+        document.removeEventListener('visibilitychange', onVis);
+      };
     }
+
+    const iv = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setSwDisplayMs(swState.accumMs + (Date.now() - (swState.startedAt || Date.now())));
+      }
+    }, 1000);
+    return () => clearInterval(iv);
   }, [activeTab, swState.accumMs, swState.isRunning, swState.startedAt]);
 
   // Timer controls

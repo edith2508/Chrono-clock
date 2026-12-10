@@ -266,9 +266,12 @@ export function removePairedCamera(roomId: string): PairedCameraPeer[] {
   return next;
 }
 
-// IndexedDB Evidence Vault
+// IndexedDB Evidence Vault (cached persistent connection to eliminate open/close churn)
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(VAULT_DB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -277,9 +280,25 @@ function openDb(): Promise<IDBDatabase> {
         s.createIndex('timestamp', 'timestamp', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {}
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDbPromise = null;
+      reject(req.error);
+    };
   });
+  return cachedDbPromise;
 }
 
 export async function listVaultItems(cameraRoomId?: string): Promise<VaultMediaItem[]> {
@@ -294,11 +313,9 @@ export async function listVaultItems(cameraRoomId?: string): Promise<VaultMediaI
           ? raw.filter((item) => item.cameraRoomId === cameraRoomId)
           : raw;
         filtered.sort((a, b) => b.timestamp - a.timestamp);
-        db.close();
         resolve(filtered);
       };
       req.onerror = () => {
-        db.close();
         reject(req.error);
       };
     });
@@ -307,54 +324,151 @@ export async function listVaultItems(cameraRoomId?: string): Promise<VaultMediaI
   }
 }
 
+export async function getVaultItemById(id: string): Promise<VaultMediaItem | null> {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(VAULT_STORE, 'readonly');
+      const req = tx.objectStore(VAULT_STORE).get(id);
+      req.onsuccess = () => resolve((req.result as VaultMediaItem) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function listVaultMetadata(
+  cameraRoomId?: string,
+  limit = 60
+): Promise<Array<Omit<VaultMediaItem, 'blob'>>> {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(VAULT_STORE, 'readonly');
+      const store = tx.objectStore(VAULT_STORE);
+      const index = store.indexNames.contains('timestamp') ? store.index('timestamp') : null;
+      const req = index ? index.openCursor(null, 'prev') : store.openCursor();
+      const out: Array<Omit<VaultMediaItem, 'blob'>> = [];
+
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor || (index && out.length >= limit)) {
+          if (!index) out.sort((a, b) => b.timestamp - a.timestamp);
+          resolve(out.slice(0, limit));
+          return;
+        }
+        const val = cursor.value as VaultMediaItem;
+        if (!cameraRoomId || val.cameraRoomId === cameraRoomId) {
+          const { blob: _b, dataUrl: _d, ...rest } = val;
+          out.push(rest);
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function getVaultSummary(cameraRoomId?: string): Promise<{
+  count: number;
+  lockedCount: number;
+  totalBytes: number;
+}> {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(VAULT_STORE, 'readonly');
+      const req = tx.objectStore(VAULT_STORE).openCursor();
+      let count = 0;
+      let lockedCount = 0;
+      let totalBytes = 0;
+
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve({ count, lockedCount, totalBytes });
+          return;
+        }
+        const val = cursor.value as VaultMediaItem;
+        if (!cameraRoomId || val.cameraRoomId === cameraRoomId) {
+          count += 1;
+          if (val.locked) lockedCount += 1;
+          totalBytes += val.sizeBytes || 0;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return { count: 0, lockedCount: 0, totalBytes: 0 };
+  }
+}
+
 export async function saveVaultItem(item: VaultMediaItem, maxVaultMB = 500): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(VAULT_STORE, 'readwrite');
     tx.objectStore(VAULT_STORE).put(item);
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 
   if (maxVaultMB > 0) {
-    const all = await listVaultItems();
     const limitBytes = maxVaultMB * 1024 * 1024;
-    let total = all.reduce((s, r) => s + (r.sizeBytes || 0), 0);
+    const summaryRows: Array<{ id: string; timestamp: number; sizeBytes: number; locked: boolean }> =
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(VAULT_STORE, 'readonly');
+        const req = tx.objectStore(VAULT_STORE).openCursor();
+        const rows: Array<{ id: string; timestamp: number; sizeBytes: number; locked: boolean }> = [];
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) {
+            resolve(rows);
+            return;
+          }
+          const v = cursor.value as VaultMediaItem;
+          rows.push({
+            id: v.id,
+            timestamp: v.timestamp,
+            sizeBytes: v.sizeBytes || 0,
+            locked: Boolean(v.locked),
+          });
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+      });
+
+    let total = summaryRows.reduce((s, r) => s + r.sizeBytes, 0);
     if (total > limitBytes) {
-      const prunable = all
+      const prunable = summaryRows
         .filter((r) => !r.locked)
         .sort((a, b) => a.timestamp - b.timestamp);
       for (const old of prunable) {
         if (total <= limitBytes) break;
         await deleteVaultItem(old.id);
-        total -= old.sizeBytes || 0;
+        total -= old.sizeBytes;
       }
     }
   }
 }
 
 export async function toggleVaultItemLock(id: string): Promise<void> {
-  const all = await listVaultItems();
-  const found = all.find((x) => x.id === id);
-  if (!found) return;
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(VAULT_STORE, 'readwrite');
-    tx.objectStore(VAULT_STORE).put({ ...found, locked: !found.locked });
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
+    const store = tx.objectStore(VAULT_STORE);
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const found = getReq.result as VaultMediaItem | undefined;
+      if (found) {
+        store.put({ ...found, locked: !found.locked });
+      }
     };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
@@ -363,13 +477,7 @@ export async function deleteVaultItem(id: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(VAULT_STORE, 'readwrite');
     tx.objectStore(VAULT_STORE).delete(id);
-    tx.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    tx.onerror = () => {
-      db.close();
-      reject(tx.error);
-    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }

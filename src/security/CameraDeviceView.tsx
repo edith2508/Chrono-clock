@@ -11,6 +11,7 @@ import {
   Copy,
   EyeOff,
   Flashlight,
+  FolderLock,
   HardDrive,
   Mic,
   MicOff,
@@ -25,8 +26,17 @@ import {
   Trash2,
   UserCheck,
   UserX,
+  Volume2,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
-import {CameraPolicy, TrustedMonitorPeer} from '../core/types';
+import {
+  CameraHardwareStatus,
+  CameraHealthTelemetry,
+  CameraPolicy,
+  ConnectionLinkPhase,
+  TrustedMonitorPeer,
+} from '../core/types';
 import {SlideToSiren} from './SlideToSiren';
 import {PolicyForm} from './PolicyForm';
 import {ZoneMaskEditor} from './ZoneMaskEditor';
@@ -35,18 +45,21 @@ interface CameraDeviceViewProps {
   roomId: string;
   accessKey: string;
   policy: CameraPolicy;
-  health: import('../core/types').CameraHealthTelemetry;
+  health: CameraHealthTelemetry;
   trustedMonitors: TrustedMonitorPeer[];
   isCameraActive: boolean;
-  hardwareStatus: import('../core/types').CameraHardwareStatus;
+  hardwareStatus: CameraHardwareStatus;
   contentionNotice: string | null;
   previewStream: MediaStream | null;
+  relayConnected: boolean;
+  linkPhase: ConnectionLinkPhase;
   torchOn: boolean;
   sirenActive: boolean;
   isRecording: boolean;
   recordingDurationSec: number;
   postMotionRemainingSec: number | null;
   motionDetected: boolean;
+  activeTalkHolder: {monitorId: string; monitorName: string; acquiredAt: number} | null;
   autoDisguiseCountdownSec: number | null;
   onCancelAutoDisguise: () => void;
   onStartCamera: () => Promise<void>;
@@ -57,15 +70,30 @@ interface CameraDeviceViewProps {
   onToggleTorch: () => Promise<boolean>;
   onToggleSiren: () => void;
   onTriggerMotionTest: () => void;
+  onTriggerTheftTest: () => void;
   onRevokeMonitor: (id: string, revoked: boolean) => void;
   onDeleteMonitor: (id: string) => void;
   onAcceptDirectQrOffer?: (
     offerStr: string
   ) => Promise<{ok: boolean; answerPayload?: string; error?: string}>;
+  onForceRecoverHardware: () => void;
+  onUnlockAudio: () => void;
+  onReconnectRelay: () => void;
+  onOpenVault: () => void;
   onBackToHub: () => void;
   onLockToClock: () => void;
   onStealthBlackout: () => void;
 }
+
+const LINK_PHASE_LABEL: Record<ConnectionLinkPhase, string> = {
+  idle: 'Standby Offline',
+  relay_connecting: 'Connecting to Relay...',
+  waiting_peer: 'Relay Online · Ready for Monitor',
+  negotiating: 'Negotiating Encrypted P2P...',
+  connected: 'E2EE Streaming Active',
+  recovering: 'Recovering Relay Signal...',
+  error: 'Signal Interrupted',
+};
 
 export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   roomId,
@@ -77,12 +105,15 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   hardwareStatus,
   contentionNotice,
   previewStream,
+  relayConnected,
+  linkPhase,
   torchOn,
   sirenActive,
   isRecording,
   recordingDurationSec,
   postMotionRemainingSec,
   motionDetected,
+  activeTalkHolder,
   autoDisguiseCountdownSec,
   onCancelAutoDisguise,
   onStartCamera,
@@ -93,9 +124,14 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
   onToggleTorch,
   onToggleSiren,
   onTriggerMotionTest,
+  onTriggerTheftTest,
   onRevokeMonitor,
   onDeleteMonitor,
   onAcceptDirectQrOffer,
+  onForceRecoverHardware,
+  onUnlockAudio,
+  onReconnectRelay,
+  onOpenVault,
   onBackToHub,
   onLockToClock,
   onStealthBlackout,
@@ -191,6 +227,13 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={onOpenVault}
+              className="px-3 py-2 rounded-xl sc-card text-xs font-semibold text-zinc-200 hover:border-amber-500/45 flex items-center gap-1.5"
+            >
+              <FolderLock className="w-3.5 h-3.5 text-amber-400" /> Vault ({health.vaultItemCount})
+            </button>
+            <button
+              type="button"
               onClick={onStealthBlackout}
               className="px-3 py-2 rounded-xl sc-card text-xs font-semibold text-amber-300 flex items-center gap-1.5"
             >
@@ -208,6 +251,68 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
       </header>
 
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-4">
+        {/* Connection Lifecycle & Relay Status Strip */}
+        <div className="p-3 rounded-xl sc-panel flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 text-xs">
+            {relayConnected ? (
+              <Wifi className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+            <div>
+              <span className="font-bold text-zinc-100">
+                {isCameraActive ? LINK_PHASE_LABEL[linkPhase] : 'Camera Standby Offline'}
+              </span>
+              <span className="text-zinc-400 ml-2 sc-mono text-[11px]">
+                {health.scheduleArmedNow ? '· Guard Armed' : '· Schedule Standby'}
+                {health.connectedMonitorsCount > 0
+                  ? ` · ${health.connectedMonitorsCount} Monitor(s)`
+                  : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {isCameraActive && hardwareStatus !== 'streaming' && (
+              <button
+                type="button"
+                onClick={onForceRecoverHardware}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Recover Lens
+              </button>
+            )}
+            {isCameraActive && !relayConnected && (
+              <button
+                type="button"
+                onClick={onReconnectRelay}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/45 text-amber-300 text-xs font-bold flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Reconnect Relay
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Active Incoming Intercom Speaker Notice */}
+        {isCameraActive && activeTalkHolder && (
+          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/45 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-200">
+            <div className="flex items-center gap-2 font-semibold">
+              <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse" />
+              <span>
+                Incoming Intercom Audio: <strong className="text-white">{activeTalkHolder.monitorName}</strong> is speaking live on this device.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onUnlockAudio}
+              className="px-3 py-1 rounded-lg bg-emerald-500 text-zinc-950 text-xs font-bold"
+            >
+              Ensure Speaker Unmuted
+            </button>
+          </div>
+        )}
+
         {/* Auto-Disguise Countdown Grace Notice */}
         {isCameraActive && autoDisguiseCountdownSec !== null && (
           <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2">
@@ -275,6 +380,19 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
                       <span className="px-2.5 py-1 rounded-lg bg-black/75 border border-zinc-700 text-[11px] font-bold sc-mono text-zinc-200 flex items-center gap-1.5">
                         <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
                         {health.actualWidth}×{health.actualHeight} · {health.fps}fps
+                      </span>
+                      <span
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold sc-mono uppercase ${
+                          health.scheduleArmedNow
+                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
+                            : 'bg-zinc-900/85 border border-zinc-700 text-zinc-400'
+                        }`}
+                      >
+                        {policy.armStatus === 'disarmed'
+                          ? 'Disarmed'
+                          : health.scheduleArmedNow
+                            ? `Armed · Motion ${health.motionScore ?? 0}%`
+                            : 'Sched Standby'}
                       </span>
                       {motionDetected && (
                         <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 text-[11px] font-extrabold uppercase">
@@ -672,18 +790,32 @@ export const CameraDeviceView: React.FC<CameraDeviceViewProps> = ({
 
             {activeTab === 'policy' && (
               <div className="space-y-4">
-                <button
-                  type="button"
-                  disabled={!isCameraActive}
-                  onClick={onTriggerMotionTest}
-                  className={`w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 ${
-                    !isCameraActive
-                      ? 'sc-btn-shadow-off'
-                      : 'sc-card hover:border-amber-500/45 text-amber-300'
-                  }`}
-                >
-                  <Activity className="w-4 h-4" /> Test Motion Trigger
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!isCameraActive}
+                    onClick={onTriggerMotionTest}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                      !isCameraActive
+                        ? 'sc-btn-shadow-off'
+                        : 'sc-card hover:border-amber-500/45 text-amber-300'
+                    }`}
+                  >
+                    <Activity className="w-4 h-4" /> Test Motion
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isCameraActive}
+                    onClick={onTriggerTheftTest}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 ${
+                      !isCameraActive
+                        ? 'sc-btn-shadow-off'
+                        : 'sc-card hover:border-rose-500/45 text-rose-300'
+                    }`}
+                  >
+                    <AlertTriangle className="w-4 h-4" /> Test Anti-Theft
+                  </button>
+                </div>
                 <PolicyForm
                   policy={policy}
                   onPatch={onUpdatePolicy}

@@ -297,6 +297,9 @@ export const PairingDialog: React.FC<PairingDialogProps> = ({
 
         {tab === 'pin' && (
           <div className="space-y-3">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+              <strong>Best for Quick Setup:</strong> Fast 1-step pairing when Camera &amp; Monitor share a Relay (same Wi-Fi or internet). Stream switches automatically to local Wi-Fi when on the same router.
+            </div>
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
                 6-Digit Offline PIN Shown on Camera
@@ -316,6 +319,9 @@ export const PairingDialog: React.FC<PairingDialogProps> = ({
 
         {tab === 'qr' && (
           <div className="space-y-3">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+              <strong>Best for Instant E2EE Pairing:</strong> Scan QR or paste pairing code to exchange the Camera ID and AES-256 key directly with zero typing.
+            </div>
             {scannerOn ? (
               <div className="relative rounded-xl overflow-hidden aspect-video bg-black border border-amber-500/40">
                 <video
@@ -353,6 +359,9 @@ export const PairingDialog: React.FC<PairingDialogProps> = ({
 
         {tab === 'relay' && (
           <div className="space-y-3">
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+              <strong>Best for Remote 4G/5G Anywhere:</strong> Pair across cities or cellular networks using the permanent 6-digit Camera ID + 12-char Encryption Key.
+            </div>
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">
                 Camera ID (6 Digits)
@@ -384,7 +393,7 @@ export const PairingDialog: React.FC<PairingDialogProps> = ({
         {tab === 'hotspot' && (
           <div className="space-y-3">
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/35 text-[11px] text-emerald-200">
-              <strong>Zero-Server Hotspot Mode:</strong> Pair two devices on Wi-Fi or Phone Hotspot even with 0 internet &amp; no relay server.
+              <strong>Zero-Server Hotspot Mode (No Internet):</strong> Turn on Personal Hotspot on one phone (or join same offline Wi-Fi router) and exchange Offer &rarr; Answer QR to stream completely offline.
             </div>
             <button
               type="button"

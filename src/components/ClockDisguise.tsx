@@ -103,22 +103,48 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
   const isSilentRecording = !!backgroundRecordingState?.isRecording;
 
   useEffect(() => {
-    getSettings().then(setSettings);
+    let mounted = true;
+    let batRef: {
+      level: number;
+      charging: boolean;
+      addEventListener?: (t: string, cb: () => void) => void;
+      removeEventListener?: (t: string, cb: () => void) => void;
+    } | null = null;
+    let updateBatCb: (() => void) | null = null;
+
+    getSettings().then((s) => {
+      if (mounted) setSettings(s);
+    });
     const nav = navigator as Navigator & {
       getBattery?: () => Promise<{
         level: number;
         charging: boolean;
         addEventListener?: (t: string, cb: () => void) => void;
+        removeEventListener?: (t: string, cb: () => void) => void;
       }>;
     };
     nav.getBattery?.().then((b) => {
-      const updateBat = () =>
-        setBatteryStatus({pct: Math.round(b.level * 100), charging: Boolean(b.charging)});
+      if (!mounted) return;
+      batRef = b;
+      const updateBat = () => {
+        if (mounted) {
+          setBatteryStatus({pct: Math.round(b.level * 100), charging: Boolean(b.charging)});
+        }
+      };
+      updateBatCb = updateBat;
       updateBat();
       b.addEventListener?.('levelchange', updateBat);
       b.addEventListener?.('chargingchange', updateBat);
     }).catch(() => {});
-    return () => stopAmbientSoundscape();
+
+    return () => {
+      mounted = false;
+      if (batRef && updateBatCb) {
+        batRef.removeEventListener?.('levelchange', updateBatCb);
+        batRef.removeEventListener?.('chargingchange', updateBatCb);
+      }
+      stopAmbientSoundscape();
+    };
   }, []);
 
   const clockEngine = useClockEngine(settings, activeTab, isSilentRecording);
@@ -131,14 +157,22 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Clock tick & display refresh
+  // Clock tick & display refresh (paused while screen/tab hidden; instant sync on resume)
   const showSeconds = settings?.showSeconds ?? true;
   const tickStyle: ClockTickStyle = settings?.tickStyle ?? 'classic';
   const soundVolume = settings?.soundVolume ?? 0.8;
 
   useEffect(() => {
     const intervalMs = isBlackoutMode ? 30_000 : showSeconds ? 1000 : 15_000;
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        setTime(new Date());
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+
     const interval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       const now = new Date();
       setTime(now);
       if (
@@ -152,7 +186,10 @@ export const ClockDisguise: React.FC<ClockDisguiseProps> = ({
         playTickSound(tickStyle, soundVolume);
       }
     }, intervalMs);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [
     soundEnabled,
     tickStyle,

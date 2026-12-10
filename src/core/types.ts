@@ -79,6 +79,15 @@ export interface CameraPolicy {
   strictTrustOnly: boolean;
 }
 
+export type ConnectionLinkPhase =
+  | 'idle'
+  | 'relay_connecting'
+  | 'waiting_peer'
+  | 'negotiating'
+  | 'connected'
+  | 'recovering'
+  | 'error';
+
 export interface CameraHealthTelemetry {
   cameraId: string;
   cameraName: string;
@@ -104,10 +113,13 @@ export interface CameraHealthTelemetry {
   uptimeSec: number;
   // Network & Link
   transport: ConnectionTransport;
+  relayConnected: boolean;
+  linkPhase: ConnectionLinkPhase;
   rttMs: number | null;
   bitrateKbps: number | null;
   connectedMonitorsCount: number;
   connectedMonitorNames: string[];
+  scheduleArmedNow: boolean;
   // Active Recording & Mutex
   isRecording: boolean;
   recordingReason: 'none' | 'motion' | 'manual' | 'continuous' | 'theft';
@@ -115,6 +127,7 @@ export interface CameraHealthTelemetry {
   manualRecordLock: boolean;
   postMotionRemainingSec: number | null;
   motionDetected: boolean;
+  motionScore?: number; // 0..100 live motion energy
   activeTalkHolder: { monitorId: string; monitorName: string; acquiredAt: number } | null;
   timestamp: number;
 }
@@ -182,7 +195,9 @@ export interface MonitorCommandPayload {
     | 'VAULT_ITEM_LOCK'
     | 'VAULT_ITEM_DELETE'
     | 'VAULT_ITEM_DOWNLOAD_REQ'
-    | 'REQUEST_HEALTH';
+    | 'REQUEST_HEALTH'
+    | 'RESTART_STREAM'
+    | 'TEST_MOTION';
   policyPatch?: Partial<CameraPolicy>;
   enabled?: boolean;
   itemId?: string;

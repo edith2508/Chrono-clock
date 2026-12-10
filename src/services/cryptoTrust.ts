@@ -7,11 +7,14 @@
  */
 
 const BASE32_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SHARED_ENCODER = new TextEncoder();
+const SHARED_DECODER = new TextDecoder();
 
 function bytesToBase64(bytes: Uint8Array): string {
+  const step = 0x8000;
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + step));
   }
   return btoa(bin);
 }
@@ -80,7 +83,7 @@ export async function computeTrustFingerprint(roomId: string, accessKey: string)
     if (window.crypto?.subtle) {
       const digest = await window.crypto.subtle.digest(
         'SHA-256',
-        new TextEncoder().encode(material)
+        SHARED_ENCODER.encode(material)
       );
       const bytes = new Uint8Array(digest);
       const hex = Array.from(bytes.slice(0, 4))
@@ -131,7 +134,8 @@ export async function createRoomCryptoContext(
 
   if (typeof window !== 'undefined' && window.crypto?.subtle) {
     try {
-      const enc = new TextEncoder();
+      const enc = SHARED_ENCODER;
+      const aadBytes = enc.encode(cleanRoom);
       const baseKey = await window.crypto.subtle.importKey(
         'raw',
         enc.encode(seed),
@@ -164,7 +168,7 @@ export async function createRoomCryptoContext(
           const iv = window.crypto.getRandomValues(new Uint8Array(12));
           const plainBytes = enc.encode(JSON.stringify(obj));
           const cipherBuf = await window.crypto.subtle.encrypt(
-            {name: 'AES-GCM', iv, additionalData: enc.encode(cleanRoom)},
+            {name: 'AES-GCM', iv, additionalData: aadBytes},
             aesKey,
             plainBytes
           );
@@ -184,12 +188,12 @@ export async function createRoomCryptoContext(
               {
                 name: 'AES-GCM',
                 iv: iv as BufferSource,
-                additionalData: enc.encode(cleanRoom),
+                additionalData: aadBytes,
               },
               aesKey,
               ct as BufferSource
             );
-            return JSON.parse(new TextDecoder().decode(plainBuf)) as T;
+            return JSON.parse(SHARED_DECODER.decode(plainBuf)) as T;
           } catch {
             return null;
           }
@@ -225,7 +229,7 @@ export async function createRoomCryptoContext(
   }
 
   // Deterministic fallback for restricted non-HTTPS dev origins
-  const enc = new TextEncoder();
+  const enc = SHARED_ENCODER;
   const keyBytes = enc.encode(fnv1aHash(seed) + fnv1aHash(seed.split('').reverse().join('')));
 
   const xorTransform = (data: Uint8Array, ivBytes: Uint8Array): Uint8Array => {
@@ -257,7 +261,7 @@ export async function createRoomCryptoContext(
         const iv = base64ToBytes(env.iv);
         const ct = base64ToBytes(env.ct);
         const plain = xorTransform(ct, iv);
-        return JSON.parse(new TextDecoder().decode(plain)) as T;
+        return JSON.parse(SHARED_DECODER.decode(plain)) as T;
       } catch {
         return null;
       }
